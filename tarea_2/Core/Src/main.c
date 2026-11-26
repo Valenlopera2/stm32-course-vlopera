@@ -36,7 +36,8 @@
  * - DAC simple: el cuarto canal del PWM sale por PB1 (TIM3_CH4, AF02) y pasa por un filtro
  *   RC pasa-bajos (10k con 104 y 10k con 103) y un seguidor de voltaje con el op-amp
  *   MCP6002. El voltaje se lee en la salida del op-amp, de 0 V a 3.3 V.
- * - Encoder KY-040: CLK en PA4, DT en PA1 y botón SW en PA0 (EXTI0, ambos flancos).
+ * - Encoder KY-040: CLK en PA0 (TIM5_CH1) y DT en PA1 (TIM5_CH2), ambos AF02.
+ *   Botón SW en PA4 (EXTI4, ambos flancos).
  * - Canal de captura en PB10 (TIM2_CH3, AF01), con un cable desde PC8 (el PWM del rojo).
  *
  * FUNCIONAMIENTO
@@ -47,9 +48,11 @@
  * - Timer C, TIM2 (32 bits): captura de frecuencia. En cada flanco de subida de PB10 guarda
  *   el valor del contador. Con 100 periodos se calcula la frecuencia en measured_freq_hz
  *   (en el Live Watch debe dar unos 20000 Hz).
- * - Timer D, TIM9 (500 us): lee CLK y DT del encoder. Una tabla de transiciones cuenta una
- *   muesca cada 4 transiciones válidas y cada muesca suma o resta DUTY_STEP al duty.
- * - Timer E, TIM10 (30 ms): antirrebote del botón. Cada flanco de PA0 reinicia el timer y
+ * - Timer D, TIM5 (32 bits): encoder en modo esclavo (SMS = 011). El hardware cuenta los
+ *   flancos de CLK y DT, 4 cuentas por muesca, y sube o baja TIM5->CNT según el sentido de
+ *   giro. No se leen los pines por software. Cada muesca suma o resta DUTY_STEP al duty de
+ *   los colores o DAC_STEP al voltaje del DAC.
+ * - Timer E, TIM10 (30 ms): antirrebote del botón. Cada flanco de PA4 reinicia el timer y
  *   cuando vence, si el pin sigue en bajo, es una pulsación válida.
  *
  * El botón pasa por los modos en este orden y después del último vuelve al rojo:
@@ -59,10 +62,11 @@
  *   MODE_BLUE  el giro controla solo el azul (rojo y verde se quedan como iban)
  *   MODE_ALL   el giro sube o baja los tres colores a la vez
  *   MODE_DC    los LEDs se quedan como iban y el giro controla el voltaje de PB1
- * Los modos no se reinician: cada color y el voltaje DC guardan su valor y solo parten
- * de 0 cuando se enciende la placa.
+ * Los modos no se reinician: cada color y el voltaje del DAC guardan su valor y solo
+ * parten de 0 cuando se enciende la placa. El PWM del DAC (PB1) sigue con su valor en todos
+ * los modos, no se va a cero al cambiar a un color.
  *
- * Interrupciones usadas: TIM11, TIM2, TIM9, TIM10 y EXTI0.
+ * Interrupciones usadas: TIM11, TIM2, TIM10 y EXTI4.
  *
  * FSM (patrón switch-case)
  * La FSM decide qué pasa y las funciones hacen el cómo. Solo STATE_IDLE lee eventos y
@@ -91,13 +95,14 @@
 #define PWM_RELOAD 799         // Con (799 + 1) cuentas a 16 MHz el PWM es de 20 kHz
 #define LED_COMMON_ANODE 0     // 0 si el LED RGB es de cátodo común, 1 si es de ánodo común
 #define DUTY_MAX 800           // CCR para el 100 % de duty
-#define DUTY_STEP 25           // Cambio del duty por muesca del encoder (5 %)
+#define DUTY_STEP 25           // Cambio del duty de los colores por muesca del encoder (3 %)
+#define DAC_STEP 4             // Cambio del duty del DAC por muesca (0.5 %, 200 muescas para toda la escala)
 #define DUTY_IDLE 200          // Duty de los tres colores en el estado inicial (25 %)
 #define DUTY_INIT 0            // Duty con el que arranca cada modo al encender la placa
 #define ENCODER_DIR_SIGN 1     // Poner -1 si al girar a la derecha el duty baja
 #define BUTTON_DEBOUNCE_MS 30  // Tiempo del antirrebote del botón en ms
 #define BLINK_PERIOD_MS 250    // Periodo del LED de estado en ms
-#define ENCODER_SAMPLE_ARR 499 // TIM9 a 1 MHz, (499 + 1) us = 500 us entre lecturas del encoder
+#define ENCODER_COUNTS_PER_STEP 4 // Cuentas de TIM5 por muesca del encoder (modo x4)
 #define FREQ_EDGES 100         // Periodos del PWM que se promedian en cada lectura de frecuencia
 #define FREQ_TIMEOUT_CYCLES 16000 // Si pasa más de 1 ms sin flancos se reinicia la ventana
 #define TIMER_CLOCK_HZ 16000000   // Frecuencia del reloj de los timers
@@ -143,11 +148,7 @@ volatile uint8_t blink_flag = 0;  // Bandera del blinky (la deja la ISR de TIM11
 volatile uint8_t freq_flag = 0;   // Bandera de la captura (la deja la ISR de TIM2)
 
 volatile uint8_t button_down = 0;   // Vale 1 mientras el botón está pulsado, evita contar dos veces la misma pulsación
-volatile int32_t enc_steps = 0;     // Muescas pendientes del encoder (+ derecha, - izquierda)
-volatile uint8_t enc_sample = 3;    // Última lectura de los pines del encoder
-volatile uint8_t enc_prev = 3;      // Último estado válido del encoder (bit 1 = CLK, bit 0 = DT)
-volatile int8_t enc_accum = 0;      // Transiciones válidas acumuladas de la muesca actual
-const int8_t enc_table[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0}; // Cambio por transición, indexada con (estado anterior << 2) | estado nuevo. Los rebotes valen 0
+uint32_t enc_last = 0;              // Valor de TIM5->CNT con el que se entregó la última muesca
 volatile uint32_t freq_first = 0;   // Captura del primer flanco de la ventana
 volatile uint32_t freq_last = 0;    // Captura del último flanco
 volatile uint32_t freq_cycles = 0;  // Ciclos de reloj que duraron FREQ_EDGES periodos
@@ -158,11 +159,11 @@ int32_t duty_value[NUM_MODES]; // Duty de cada modo, entre 0 y DUTY_MAX
 
 // Cabecera de funciones
 Event_t get_next_event(void);
+int32_t encoder_PendingSteps(void);
 int32_t encoder_TakeSteps(void);
 void duty_ApplySteps(int32_t steps);
 void mode_Next(void);
 void pwm_Update(void);
-void encoder_Decode(void);
 void freq_Calculate(void);
 void led_Toggle(void);
 
@@ -171,7 +172,7 @@ void init_EXTI(void);
 void init_timer10Debounce(void); // TIM10: antirrebote del botón
 void init_timer3PWM(void);       // TIM3: los 4 canales PWM
 void init_timer2Capture(void);   // TIM2: captura de frecuencia
-void init_timer9Encoder(void);   // TIM9: lectura del encoder
+void init_timer5Encoder(void);   // TIM5: encoder en modo esclavo
 void init_timer11Blink(void);    // TIM11: blinky
 
 int main(void){
@@ -188,8 +189,9 @@ int main(void){
     init_EXTI();            // Configura la interrupción del botón
     init_timer3PWM();       // Configura el PWM
     init_timer2Capture();   // Configura la captura
-    init_timer9Encoder();   // Configura la lectura del encoder
+    init_timer5Encoder();   // Configura el encoder
     init_timer11Blink();    // Configura el blinky
+    enc_last = TIM5->CNT;   // Punto de partida del encoder
     pwm_Update();           // Estado inicial, los tres colores al 25 %
 
     // Ciclo principal
@@ -283,7 +285,7 @@ Event_t get_next_event(void){
         return EV_BUTTON;
     }
 
-    if (enc_steps != 0) { // El encoder giró, a la derecha o a la izquierda
+    if (encoder_PendingSteps() != 0) { // El encoder giró al menos una muesca, a la derecha o a la izquierda
         return EV_ENCODER_CHANGED;
     }
 
@@ -300,14 +302,18 @@ Event_t get_next_event(void){
     return EV_NONE;
 }
 
-// Devuelve las muescas pendientes del encoder (+ derecha, - izquierda) y las pone en 0
-int32_t encoder_TakeSteps(void){
-    int32_t steps; // Copia de las muescas pendientes
+// Muescas completas que contó TIM5 desde la última entrega (+ derecha, - izquierda)
+int32_t encoder_PendingSteps(void){
+    int32_t delta = (int32_t) (TIM5->CNT - enc_last); // La resta sin signo aguanta el desborde del contador
 
-    __disable_irq(); // Evita que la ISR del encoder sume entre leer y borrar
-    steps = enc_steps;
-    enc_steps = 0;
-    __enable_irq();
+    return delta / ENCODER_COUNTS_PER_STEP; // Solo muescas completas, lo que sobra queda pendiente
+}
+
+// Entrega las muescas pendientes (+ derecha, - izquierda) y avanza el punto de referencia
+int32_t encoder_TakeSteps(void){
+    int32_t steps = encoder_PendingSteps(); // Muescas completas pendientes
+
+    enc_last += (uint32_t) (steps * ENCODER_COUNTS_PER_STEP); // Se descuentan solo las entregadas
 
     return steps * ENCODER_DIR_SIGN; // Con ENCODER_DIR_SIGN = -1 se invierte el sentido
 }
@@ -327,7 +333,12 @@ void duty_ApplySteps(int32_t steps){
             if (duty_value[i] > DUTY_MAX) duty_value[i] = DUTY_MAX;
         }
     }
-    else { // Un solo color o el voltaje DC
+    else if (mode == MODE_DC) { // El voltaje del DAC, con un paso más fino
+        duty_value[mode] += steps * DAC_STEP;
+        if (duty_value[mode] < 0) duty_value[mode] = 0;
+        if (duty_value[mode] > DUTY_MAX) duty_value[mode] = DUTY_MAX;
+    }
+    else { // Un solo color
         duty_value[mode] += steps * DUTY_STEP;
         if (duty_value[mode] < 0) duty_value[mode] = 0;
         if (duty_value[mode] > DUTY_MAX) duty_value[mode] = DUTY_MAX;
@@ -356,6 +367,8 @@ void pwm_Update(void){
     int32_t blue = 0;   // Duty del azul
     int32_t filter = 0; // Duty de la salida al filtro
 
+    filter = duty_value[MODE_DC]; // El DAC conserva su voltaje en todos los modos
+
     if (mode == MODE_OFF) {
         red = DUTY_IDLE; // Estado inicial, los tres colores al 25 %
         green = DUTY_IDLE;
@@ -365,46 +378,12 @@ void pwm_Update(void){
         red = duty_value[MODE_RED];
         green = duty_value[MODE_GREEN];
         blue = duty_value[MODE_BLUE];
-        if (mode == MODE_DC) {
-            filter = duty_value[MODE_DC]; // Solo en MODE_DC el filtro tiene voltaje
-        }
     }
 
     TIM3->CCR1 = green;  // Verde, PA6
     TIM3->CCR2 = blue;   // Azul, PA7
     TIM3->CCR3 = red;    // Rojo, PC8
     TIM3->CCR4 = filter; // Filtro, PB1
-}
-
-// Lee CLK y DT y cuenta una muesca cada 4 transiciones válidas (la llama la ISR de TIM9)
-void encoder_Decode(void){
-    uint8_t state = 0; // Estado nuevo (bit 1 = CLK, bit 0 = DT)
-
-    if (GPIOA->IDR & GPIO_IDR_ID4) state |= 2; // CLK (PA4)
-    if (GPIOA->IDR & GPIO_IDR_ID1) state |= 1; // DT (PA1)
-
-    if (state != enc_sample) { // Cambió desde la lectura anterior, puede ser rebote y se espera otra lectura
-        enc_sample = state;
-        return;
-    }
-    if (state == enc_prev) { // Estable y sin cambios, no hay nada que hacer
-        return;
-    }
-
-    enc_accum += enc_table[(enc_prev << 2) | state]; // Suma +1, -1 o 0 según la transición
-    enc_prev = state; // El estado nuevo pasa a ser el anterior
-
-    if (enc_accum >= 4) { // Una muesca completa a la derecha
-        enc_steps++;
-        enc_accum = 0;
-    }
-    else if (enc_accum <= -4) { // Una muesca completa a la izquierda
-        enc_steps--;
-        enc_accum = 0;
-    }
-    else if (state == 3) { // Volvió al reposo sin completar la muesca, se descarta
-        enc_accum = 0;
-    }
 }
 
 // Frecuencia = (reloj x periodos medidos) / ciclos medidos
@@ -465,36 +444,34 @@ void init_GPIO(void){
     GPIOB->PUPDR &= ~GPIO_PUPDR_PUPD10; // Limpiando pull-up/pull-down
     GPIOB->PUPDR |= GPIO_PUPDR_PUPD10_1; // Pull-down, evita que flote si falta el cable
 
-    // PA0 (botón SW del encoder)
-    GPIOA->MODER &= ~GPIO_MODER_MODE0; // Limpiando los bits de modo
-    GPIOA->PUPDR &= ~GPIO_PUPDR_PUPD0; // Limpiando pull-up/pull-down
-    GPIOA->PUPDR |= GPIO_PUPDR_PUPD0_0; // Pull-up, el botón lleva el pin a GND al pulsarlo
+    // PA0 (CLK del encoder, TIM5_CH1) y PA1 (DT del encoder, TIM5_CH2)
+    GPIOA->MODER &= ~(GPIO_MODER_MODE0 | GPIO_MODER_MODE1); // Limpiando los bits de modo
+    GPIOA->MODER |= (GPIO_MODER_MODE0_1 | GPIO_MODER_MODE1_1); // Función alternativa
+    GPIOA->AFR[0] &= ~(GPIO_AFRL_AFRL0 | GPIO_AFRL_AFRL1); // Limpiando la función alternativa
+    GPIOA->AFR[0] |= (GPIO_AFRL_AFRL0_1 | GPIO_AFRL_AFRL1_1); // AF02 (TIM5)
+    GPIOA->PUPDR &= ~(GPIO_PUPDR_PUPD0 | GPIO_PUPDR_PUPD1); // Limpiando pull-up/pull-down
+    GPIOA->PUPDR |= (GPIO_PUPDR_PUPD0_0 | GPIO_PUPDR_PUPD1_0); // Pull-up (el módulo también trae uno)
 
-    // PA4 (CLK del encoder)
+    // PA4 (botón SW del encoder)
     GPIOA->MODER &= ~GPIO_MODER_MODE4; // Limpiando los bits de modo
     GPIOA->PUPDR &= ~GPIO_PUPDR_PUPD4; // Limpiando pull-up/pull-down
-    GPIOA->PUPDR |= GPIO_PUPDR_PUPD4_0; // Pull-up (el módulo también trae uno)
-
-    // PA1 (DT del encoder)
-    GPIOA->MODER &= ~GPIO_MODER_MODE1; // Limpiando los bits de modo
-    GPIOA->PUPDR &= ~GPIO_PUPDR_PUPD1; // Limpiando pull-up/pull-down
-    GPIOA->PUPDR |= GPIO_PUPDR_PUPD1_0; // Pull-up (el módulo también trae uno)
+    GPIOA->PUPDR |= GPIO_PUPDR_PUPD4_0; // Pull-up, el botón lleva el pin a GND al pulsarlo
 }
 
 void init_EXTI(void){
     RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN; // Habilitando el reloj del SYSCFG
 
-    // PA0 (botón del encoder)
-    SYSCFG->EXTICR[0] &= ~SYSCFG_EXTICR1_EXTI0; // Limpiando la selección de EXTI0
-    SYSCFG->EXTICR[0] |= SYSCFG_EXTICR1_EXTI0_PA; // EXTI0 toma el pin PA0
-    EXTI->FTSR |= EXTI_FTSR_TR0; // Flanco de bajada (se pulsó)
-    EXTI->RTSR |= EXTI_RTSR_TR0; // Flanco de subida (se soltó), así también se ven los rebotes al soltar
-    EXTI->IMR |= EXTI_IMR_MR0; // Desenmascarando la línea 0
-    NVIC_SetPriority(EXTI0_IRQn, 1); // Prioridad del botón
-    __NVIC_EnableIRQ(EXTI0_IRQn); // Habilitando la interrupción en el NVIC
+    // PA4 (botón del encoder)
+    SYSCFG->EXTICR[1] &= ~SYSCFG_EXTICR2_EXTI4; // Limpiando la selección de EXTI4
+    SYSCFG->EXTICR[1] |= SYSCFG_EXTICR2_EXTI4_PA; // EXTI4 toma el pin PA4
+    EXTI->FTSR |= EXTI_FTSR_TR4; // Flanco de bajada (se pulsó)
+    EXTI->RTSR |= EXTI_RTSR_TR4; // Flanco de subida (se soltó), así también se ven los rebotes al soltar
+    EXTI->IMR |= EXTI_IMR_MR4; // Desenmascarando la línea 4
+    NVIC_SetPriority(EXTI4_IRQn, 1); // Prioridad del botón
+    __NVIC_EnableIRQ(EXTI4_IRQn); // Habilitando la interrupción en el NVIC
 }
 
-// TIM10 (16 bits, APB2): antirrebote del botón, arranca en cada flanco de PA0 y vence a los 30 ms
+// TIM10 (16 bits, APB2): antirrebote del botón, arranca en cada flanco de PA4 y vence a los 30 ms
 void init_timer10Debounce(void){
     RCC->APB2ENR |= RCC_APB2ENR_TIM10EN; // Habilitando el reloj del TIM10
 
@@ -558,19 +535,26 @@ void init_timer2Capture(void){
     TIM2->CR1 |= TIM_CR1_CEN; // Arrancando el contador
 }
 
-// TIM9 (16 bits, APB2): interrumpe cada 500 us para leer el encoder
-void init_timer9Encoder(void){
-    RCC->APB2ENR |= RCC_APB2ENR_TIM9EN; // Habilitando el reloj del TIM9
+// TIM5: contador de 32 bits en modo encoder (esclavo), CH1 = CLK en PA0 y CH2 = DT en PA1
+void init_timer5Encoder(void){
+    RCC->APB1ENR |= RCC_APB1ENR_TIM5EN; // Habilitando el reloj del TIM5
 
-    TIM9->PSC = 15; // 16 MHz / 16 = 1 MHz, una cuenta es 1 us
-    TIM9->ARR = ENCODER_SAMPLE_ARR; // (499 + 1) us = 500 us, es decir 2 kHz
-    TIM9->EGR |= TIM_EGR_UG; // Cargando PSC y ARR
-    TIM9->SR &= ~TIM_SR_UIF; // Limpiando la bandera que deja la actualización
-    TIM9->DIER |= TIM_DIER_UIE; // Habilitando la interrupción por desborde
-    NVIC_SetPriority(TIM1_BRK_TIM9_IRQn, 1); // Misma prioridad que el botón
-    __NVIC_EnableIRQ(TIM1_BRK_TIM9_IRQn); // TIM9 comparte este vector con el TIM1, que no se usa
+    TIM5->PSC = 0; // Sin divisor, el contador cambia con cada flanco de CLK o DT
+    TIM5->ARR = 0xFFFFFFFF; // Contador de 32 bits, da la vuelta solo
 
-    TIM9->CR1 |= TIM_CR1_CEN; // Arrancando el contador
+    TIM5->CCMR1 &= ~(TIM_CCMR1_CC1S | TIM_CCMR1_CC2S); // Limpiando la selección de los canales
+    TIM5->CCMR1 |= (TIM_CCMR1_CC1S_0 | TIM_CCMR1_CC2S_0); // Canales 1 y 2 como entrada (TI1 = PA0, TI2 = PA1)
+    TIM5->CCMR1 |= ((0xF << TIM_CCMR1_IC1F_Pos) | (0xF << TIM_CCMR1_IC2F_Pos)); // Filtro de entrada al máximo contra rebotes cortos
+    TIM5->CCER &= ~(TIM_CCER_CC1P | TIM_CCER_CC1NP | TIM_CCER_CC2P | TIM_CCER_CC2NP); // Sin invertir las entradas
+    TIM5->CCER |= (TIM_CCER_CC1E | TIM_CCER_CC2E); // Habilitando los canales de entrada
+
+    TIM5->SMCR &= ~TIM_SMCR_SMS; // Limpiando el modo esclavo
+    TIM5->SMCR |= (TIM_SMCR_SMS_0 | TIM_SMCR_SMS_1); // Modo encoder 3 (011), cuenta en los flancos de TI1 y TI2
+
+    TIM5->EGR |= TIM_EGR_UG; // Cargando PSC y ARR antes de arrancar
+    TIM5->CNT = 0; // Contador en cero
+
+    TIM5->CR1 |= TIM_CR1_CEN; // Arrancando el contador
 }
 
 // TIM11 (16 bits, APB2): interrumpe cada 250 ms para el LED de estado
@@ -597,20 +581,11 @@ void TIM1_TRG_COM_TIM11_IRQHandler(void)
     }
 }
 
-// ISR de TIM9, cada 500 us lee el encoder
-void TIM1_BRK_TIM9_IRQHandler(void)
+// ISR del botón (PA4), cada flanco (pulsar, soltar o rebote) reinicia el antirrebote
+void EXTI4_IRQHandler(void)
 {
-    if(TIM9->SR & TIM_SR_UIF) {
-        TIM9->SR &= ~TIM_SR_UIF; // Bajando la bandera
-        encoder_Decode(); // Si completa una muesca, la FSM lo ve como EV_ENCODER_CHANGED
-    }
-}
-
-// ISR del botón (PA0), cada flanco (pulsar, soltar o rebote) reinicia el antirrebote
-void EXTI0_IRQHandler(void)
-{
-    if(EXTI->PR & EXTI_PR_PR0) {
-        EXTI->PR = EXTI_PR_PR0; // Bajando la bandera (se limpia escribiendo 1)
+    if(EXTI->PR & EXTI_PR_PR4) {
+        EXTI->PR = EXTI_PR_PR4; // Bajando la bandera (se limpia escribiendo 1)
 
         TIM10->CR1 &= ~TIM_CR1_CEN; // Deteniendo el conteo
         TIM10->CNT = 0; // Reiniciando la ventana de 30 ms
@@ -619,14 +594,14 @@ void EXTI0_IRQHandler(void)
     }
 }
 
-// ISR de TIM10, pasaron 30 ms sin flancos en PA0 y el nivel del pin ya es estable
+// ISR de TIM10, pasaron 30 ms sin flancos en PA4 y el nivel del pin ya es estable
 void TIM1_UP_TIM10_IRQHandler(void)
 {
     if(TIM10->SR & TIM_SR_UIF) {
         TIM10->SR &= ~TIM_SR_UIF; // Bajando la bandera
         TIM10->CR1 &= ~TIM_CR1_CEN; // Se detiene hasta el próximo flanco
 
-        if ((GPIOA->IDR & GPIO_IDR_ID0) == 0) { // Pin en bajo, el botón está pulsado
+        if ((GPIOA->IDR & GPIO_IDR_ID4) == 0) { // Pin en bajo, el botón está pulsado
             if (button_down == 0) { // Solo la primera vez por pulsación
                 button_down = 1;
                 button_flag = 1; // La FSM lo convierte en EV_BUTTON
