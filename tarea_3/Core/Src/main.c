@@ -62,26 +62,27 @@
  ******************************************************************************
  */
 
-#include "stm32f4xx_hal.h"
-#include "app.h"
-#include "heartbeat.h"
-#include "system.h"
+#include "stm32f4xx_hal.h" //la libreria HAL de ST (HAL_Init, GPIO, UART...)
+#include "app.h"           //app_Init() y app_Loop() de la etapa que se compile
+#include "heartbeat.h"     //heartbeat_Init(): el LED LD2 que parpadea
+#include "system.h"        //SystemClock_Config() y Error_Handler()
 
 int main(void)
 {
+	/* Va primero porque sin el SysTick la HAL no puede medir tiempo ni manejar los timeouts */
 	HAL_Init(); //Iniciando el SysTick 1 ms para medir tiempo
-	//Reloj HSI a 16 MHz, sin PLL: de el dependen la UART y los timers
-	SystemClock_Config();
-	/* LD2 cambia cada 250 ms con TIM2, muestra que el sistema sigue
-	 * funcionando aunque falle la UART */
-	heartbeat_Init(250U);
+
+	/* Se decide el oscilador interno porque es el mas simple de usar */
+	SystemClock_Config(); //Reloj HSI a 16 MHz, sin PLL: de el dependen la UART y los timers
+
+	/* 250 ms se decide para que se note el parpadeo sin que sea muy lento */
+	heartbeat_Init(250U); //LD2 cambia cada 250 ms con TIM2, el sistema sigue vivo aunque falle la UART
 
 	app_Init(); //Se llama una vez, ya con el reloj y el heartbeat funcionando
 
-	/* Inicia el ciclo, llamando a la app una y otra vez, el main siempre es
-	 * igual, cambia el app_Loop() en cada etapa */
-	while (1)
+	/* El main siempre es igual, cambia el app_Loop() en cada etapa. Nunca termina, por eso no hay return */
+	while (1) //Inicia el ciclo, llamando a la app una y otra vez
 	{
-		app_Loop();
+		app_Loop(); //Una pasada de la app, sin HAL_Delay() para que nunca se bloquee
 	}
 }

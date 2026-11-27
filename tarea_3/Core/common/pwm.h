@@ -7,8 +7,8 @@
 #ifndef _PWM_H_
 #define _PWM_H_
 
-#include <stdbool.h>
-#include <stdint.h>
+#include <stdbool.h> //para poder usar bool, true y false
+#include <stdint.h>  //para los tipos con tamano fijo, como uint8_t y uint32_t
 
 void     pwm_Init(void);                //arranca la salida en 0 %
 //0 a 100, false si esta fuera de rango o no se arranco

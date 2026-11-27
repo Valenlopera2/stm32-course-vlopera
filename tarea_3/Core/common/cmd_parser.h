@@ -7,8 +7,8 @@
 #ifndef _CMD_PARSER_H_
 #define _CMD_PARSER_H_
 
-#include <stdbool.h>
-#include <stdint.h>
+#include <stdbool.h> //para poder usar bool, true y false
+#include <stdint.h>  //para los tipos con tamano fijo, como uint8_t y uint32_t
 
 #define CMD_MAX_ARGS 4U //maximo de argumentos de un comando
 

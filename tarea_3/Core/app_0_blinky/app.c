@@ -18,13 +18,15 @@
  ******************************************************************************
  */
 
-#include "app.h"
+#include "app.h" //las funciones app_Init() y app_Loop() que llama el main
 
+//Se llama una vez al arrancar
 void app_Init(void)
 {
-	//Nada por ahora
+	//Nada por ahora: en esta etapa todavia no hay nada que configurar
 }
 
+//Se llama una y otra vez desde el while(1) del main
 void app_Loop(void)
 {
 	//Nada: el heartbeat corre desde la interrupcion del TIM2

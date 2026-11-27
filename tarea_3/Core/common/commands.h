@@ -7,8 +7,8 @@
 #ifndef _COMMANDS_H_
 #define _COMMANDS_H_
 
-#include <stddef.h>
-#include "cmd_parser.h"
+#include <stddef.h>     //para size_t, el tipo que se usa para tamanos
+#include "cmd_parser.h" //para partir la linea en palabras (cmdParser_Parse)
 
 /* Ejecuta el comando y escribe la respuesta (una linea, sin fin de linea) en
  * reply. cmd y reply son punteros, el comando se lee y la respuesta se
