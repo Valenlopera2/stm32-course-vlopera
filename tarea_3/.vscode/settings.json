@@ -2,7 +2,7 @@
     "cmake.cmakePath": "cube-cmake",
     "cmake.configureArgs": [
         "-DCMAKE_COMMAND=cube-cmake",
-        "-DAPP=pingpong",
+        "-DAPP=pingpong", //Para abrir otra app este es el parametro que hay que cambiar 
     ],
     "cmake.preferredGenerators": [
         "Ninja"

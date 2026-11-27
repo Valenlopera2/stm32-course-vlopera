@@ -23,7 +23,7 @@ typedef enum
 	CMD_UNKNOWN //el que no esta en la tabla
 } cmd_id_t;
 
-//Lo que sale de analizar una linea
+//Sale de analizar una línea
 typedef struct
 {
 	//cual comando es, CMD_UNKNOWN si no esta en la tabla
