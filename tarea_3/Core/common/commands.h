@@ -10,7 +10,8 @@
 #include <stddef.h>
 #include "cmd_parser.h"
 
-/* Ejecuta 'cmd' y escribe la respuesta (una linea, sin fin de linea) en 'reply' */
+/* Ejecuta el comando y escribe la respuesta (una linea, sin fin de linea) en
+ * reply */
 void commands_Execute(const cmd_t *cmd, char *reply, size_t reply_size);
 
 #endif /* _COMMANDS_H_ */

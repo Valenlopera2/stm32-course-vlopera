@@ -10,8 +10,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-void     pwm_Init(void);                 /* arranca la salida en 0 % */
-bool     pwm_SetDuty(uint32_t percent);  /* 0..100; false si no esta arrancada */
+void     pwm_Init(void);                //arranca la salida en 0 %
+//0 a 100; false si esta fuera de rango o no se arranco
+bool     pwm_SetDuty(uint32_t percent);
+//ultimo ciclo de trabajo programado, en %
 uint32_t pwm_GetDuty(void);
 
 #endif /* _PWM_H_ */

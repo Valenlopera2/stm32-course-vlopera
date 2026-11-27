@@ -7,12 +7,15 @@
 #include <string.h>
 #include "cmd_parser.h"
 
+/* Una fila de la tabla: la palabra que se escribe y el comando al que
+ * corresponde */
 typedef struct
 {
 	const char *name;
 	cmd_id_t    id;
 } cmd_entry_t;
 
+//Tabla de comandos: para agregar uno nuevo se pone una fila aqui
 static const cmd_entry_t cmd_table[] = {
 	{ "help",  CMD_HELP  },
 	{ "info",  CMD_INFO  },
@@ -21,24 +24,26 @@ static const cmd_entry_t cmd_table[] = {
 	{ "pwm",   CMD_PWM   },
 };
 
+//cantidad de filas de la tabla
 #define CMD_TABLE_LEN (sizeof cmd_table / sizeof cmd_table[0])
 
 static bool is_separator(char c);
 
 /* Parte la linea en palabras, en el mismo sitio: cada separador pasa a '\0'.
- * La primera palabra se busca en cmd_table; las demas son los argumentos.
+ * La primera palabra se busca en la tabla y las demas son los argumentos.
  * Devuelve false si la linea esta vacia. */
 bool cmdParser_Parse(char *line, cmd_t *cmd)
 {
+	//inicio de cada palabra (nombre + argumentos)
 	const char *words[CMD_MAX_ARGS + 1U];
 	uint8_t word_count = 0U;
-	char *cursor = line;
+	char *cursor = line; //recorre la linea caracter por caracter
 	size_t i;
 	uint8_t j;
 
 	cmd->too_many_args = false;
 
-	/* 1. Partiendo la linea en palabras: cada separador pasa a '\0' */
+	//Partiendo la linea en palabras: cada separador pasa a '\0'
 	while (*cursor != '\0')
 	{
 		if (is_separator(*cursor))
@@ -48,25 +53,25 @@ bool cmdParser_Parse(char *line, cmd_t *cmd)
 		}
 		else if (word_count == (CMD_MAX_ARGS + 1U))
 		{
-			cmd->too_many_args = true;
+			cmd->too_many_args = true; //ya no caben mas palabras
 			break;
 		}
 		else
 		{
-			words[word_count] = cursor;
+			words[word_count] = cursor; //aqui empieza una palabra
 			word_count++;
 			while ((*cursor != '\0') && !is_separator(*cursor))
 			{
-				cursor++;
+				cursor++; //avanzando hasta el final de la palabra
 			}
 		}
 	}
 	if (word_count == 0U)
 	{
-		return false; /* linea vacia */
+		return false; //linea vacia
 	}
 
-	/* 2. Buscando la primera palabra en la tabla */
+	//Buscando la primera palabra en la tabla
 	cmd->name = words[0];
 	cmd->id = CMD_UNKNOWN;
 	for (i = 0U; i < CMD_TABLE_LEN; i++)
@@ -78,7 +83,7 @@ bool cmdParser_Parse(char *line, cmd_t *cmd)
 		}
 	}
 
-	/* 3. Las palabras que quedan son los argumentos */
+	//Las palabras que quedan son los argumentos
 	cmd->argc = (uint8_t)(word_count - 1U);
 	for (j = 0U; j < cmd->argc; j++)
 	{
@@ -87,7 +92,7 @@ bool cmdParser_Parse(char *line, cmd_t *cmd)
 	return true;
 }
 
-/* Verdadero para los caracteres que separan palabras: espacio, tab y fines de linea */
+//Dice si un caracter separa palabras: espacio, tab o fin de linea
 static bool is_separator(char c)
 {
 	return (c == ' ') || (c == '\t') || (c == '\r') || (c == '\n');

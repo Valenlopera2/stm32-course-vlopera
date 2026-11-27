@@ -12,12 +12,17 @@
 
 int main(void)
 {
-	HAL_Init();            /* SysTick, prioridades del NVIC, cache */
-	SystemClock_Config();  /* HSI a 16 MHz */
-	heartbeat_Init(250U);  /* LD2 cambia cada 250 ms (TIM2) */
+	HAL_Init(); //Iniciando el SysTick 1 ms para medir tiempo
+	//Reloj HSI a 16 MHz, sin PLL: de el dependen la UART y los timers
+	SystemClock_Config();
+	/* LD2 cambia cada 250 ms con TIM2, muestra que el sistema sigue
+	 * funcionando aunque falle la UART */
+	heartbeat_Init(250U);
 
-	app_Init();
+	app_Init(); //Se llama una vez, ya con el reloj y el heartbeat funcionando
 
+	/* Inicia el ciclo, llamando a la app una y otra vez, el main siempre es
+	 * igual, cambia el app_Loop() en cada etapa */
 	while (1)
 	{
 		app_Loop();

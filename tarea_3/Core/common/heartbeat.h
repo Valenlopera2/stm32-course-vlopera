@@ -10,11 +10,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define HEARTBEAT_MIN_MS 50U
-#define HEARTBEAT_MAX_MS 5000U
+#define HEARTBEAT_MIN_MS 50U   //periodo minimo permitido
+#define HEARTBEAT_MAX_MS 5000U //periodo maximo permitido
 
-void     heartbeat_Init(uint32_t toggle_ms);
-bool     heartbeat_SetPeriod(uint32_t toggle_ms); /* lo usara el comando "blink" */
-uint32_t heartbeat_GetPeriod(void);
+void     heartbeat_Init(uint32_t toggle_ms);       //arranca el TIM2 y el LED
+bool     heartbeat_SetPeriod(uint32_t toggle_ms);  //lo usa el comando blink
+uint32_t heartbeat_GetPeriod(void);                //lo usa el comando info
 
 #endif /* _HEARTBEAT_H_ */

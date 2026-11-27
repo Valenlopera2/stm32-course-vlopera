@@ -8,10 +8,10 @@
 
 void app_Init(void)
 {
-	/* Nada por ahora */
+	//Nada por ahora
 }
 
 void app_Loop(void)
 {
-	/* Nada: el heartbeat corre desde la interrupcion del TIM2 */
+	//Nada: el heartbeat corre desde la interrupcion del TIM2
 }
