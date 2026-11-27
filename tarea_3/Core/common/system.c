@@ -14,12 +14,13 @@ void SystemClock_Config(void)
 	RCC_OscInitTypeDef osc = {0};
 	RCC_ClkInitTypeDef clk = {0};
 
-	//Encendiendo el HSI (16 MHz); el PLL queda apagado
+	//Encendiendo el HSI (16 MHz), el PLL queda apagado
 	osc.OscillatorType      = RCC_OSCILLATORTYPE_HSI;
 	osc.HSIState            = RCC_HSI_ON;
 	osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
 	osc.PLL.PLLState        = RCC_PLL_NONE;
-	//Si la configuracion falla, vamos a Error_Handler()
+	/* Si la configuracion falla, vamos a Error_Handler(). &osc es la
+	 * direccion de la estructura con la configuracion del oscilador */
 	if (HAL_RCC_OscConfig(&osc) != HAL_OK)
 	{
 		Error_Handler();
@@ -33,8 +34,9 @@ void SystemClock_Config(void)
 	clk.APB1CLKDivider = RCC_HCLK_DIV1;
 	clk.APB2CLKDivider = RCC_HCLK_DIV1;
 
-	/* 0 estados de espera en la flash: alcanza a 16 MHz. Si la configuracion
-	 * falla, vamos a Error_Handler() */
+	/* 0 estados de espera en la flash, alcanza a 16 MHz. Si la configuracion
+	 * falla, vamos a Error_Handler(). &clk es la direccion de la estructura
+	 * con la configuracion de los relojes */
 	if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_0) != HAL_OK)
 	{
 		Error_Handler();
@@ -47,6 +49,6 @@ void Error_Handler(void)
 	__disable_irq();
 	while (1)
 	{
-		//Quedandose aqui; con el depurador se ve donde quedo
+		//Quedandose aqui, con el depurador se ve donde quedo
 	}
 }

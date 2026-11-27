@@ -7,7 +7,7 @@
 
 #include "stm32f4xx_hal.h"
 
-//SysTick: la HAL lo necesita para HAL_Delay() y los timeouts
+//SysTick, la HAL lo necesita para HAL_Delay() y los timeouts
 void SysTick_Handler(void)
 {
 	HAL_IncTick();

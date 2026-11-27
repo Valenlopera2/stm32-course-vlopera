@@ -24,9 +24,11 @@ static uint32_t hb_TimerClockHz(void);
 //Devuelve la frecuencia del reloj del TIM2
 static uint32_t hb_TimerClockHz(void)
 {
-	//HAL_RCC_GetPCLK1Freq: frecuencia del bus APB1
+	//HAL_RCC_GetPCLK1Freq da la frecuencia del bus APB1
 	uint32_t pclk1 = HAL_RCC_GetPCLK1Freq();
 
+	/* RCC es un puntero a los registros del reloj, con -> se llega al
+	 * registro CFGR */
 	if ((RCC->CFGR & RCC_CFGR_PPRE1) == RCC_CFGR_PPRE1_DIV1)
 	{
 		return pclk1;
@@ -47,6 +49,8 @@ void heartbeat_Init(uint32_t toggle_ms)
 	gpio.Mode  = GPIO_MODE_OUTPUT_PP;
 	gpio.Pull  = GPIO_NOPULL;
 	gpio.Speed = GPIO_SPEED_FREQ_LOW;
+	/* HB_LED_PORT es GPIOA, un puntero a los registros del puerto, y &gpio
+	 * la direccion de la configuracion del pin */
 	HAL_GPIO_Init(HB_LED_PORT, &gpio);
 
 	//Validando el periodo: si esta fuera del rango (50 ms - 5000 ms) usa 250 ms
@@ -64,7 +68,7 @@ void heartbeat_Init(uint32_t toggle_ms)
 	htim_hb.Init.Period            = (toggle_ms * (HB_TICK_HZ / 1000U)) - 1U;
 	htim_hb.Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
 	htim_hb.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-	//HAL_TIM_Base_Init: escribe prescaler y periodo en el timer
+	//HAL_TIM_Base_Init escribe el prescaler y el periodo en el timer
 	if (HAL_TIM_Base_Init(&htim_hb) != HAL_OK)
 	{
 		Error_Handler();
@@ -74,7 +78,7 @@ void heartbeat_Init(uint32_t toggle_ms)
 	HAL_NVIC_SetPriority(TIM2_IRQn, 3, 0);
 	HAL_NVIC_EnableIRQ(TIM2_IRQn);
 
-	//HAL_TIM_Base_Start_IT: arranca el contador con su interrupcion
+	//HAL_TIM_Base_Start_IT arranca el contador con su interrupcion
 	if (HAL_TIM_Base_Start_IT(&htim_hb) != HAL_OK)
 	{
 		Error_Handler();
@@ -120,9 +124,11 @@ void TIM2_IRQHandler(void)
 //La HAL la llama al terminar el periodo de un timer: si es TIM2, cambia el LED
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
+	/* htim es un puntero al handle del timer que disparo el callback, con ->
+	 * se mira cual timer es */
 	if (htim->Instance == HB_TIM)
 	{
-		//HAL_GPIO_TogglePin: invierte el estado del LED
+		//HAL_GPIO_TogglePin invierte el estado del LED
 		HAL_GPIO_TogglePin(HB_LED_PORT, HB_LED_PIN);
 	}
 }

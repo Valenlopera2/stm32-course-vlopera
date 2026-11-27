@@ -10,7 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define CMD_MAX_ARGS 4U //maximo de argumentos que acepta un comando
+#define CMD_MAX_ARGS 4U //maximo de argumentos de un comando
 
 //Identidad de cada comando
 typedef enum
@@ -26,17 +26,21 @@ typedef enum
 //Lo que sale de analizar una linea
 typedef struct
 {
-	//cual comando es; CMD_UNKNOWN si no esta en la tabla
+	//cual comando es, CMD_UNKNOWN si no esta en la tabla
 	cmd_id_t    id;
-	const char *name;               //la primera palabra, como se escribio
+	//puntero al primer caracter de la primera palabra, tal como se escribio
+	const char *name;
 	uint8_t     argc;               //cantidad de argumentos despues del nombre
-	const char *argv[CMD_MAX_ARGS]; //los argumentos, cada uno termina en '\0'
+	/* arreglo de punteros, cada uno apunta al inicio de un argumento y
+	 * termina en '\0' */
+	const char *argv[CMD_MAX_ARGS];
 	//true si llegaron mas argumentos de los permitidos
 	bool        too_many_args;
 } cmd_t;
 
-/* Parte la linea en el mismo sitio (los separadores pasan a '\0'); devuelve
- * false si esta vacia */
+/* Parte la linea en el mismo sitio (los separadores pasan a '\0'), devuelve
+ * false si esta vacia. line y cmd son punteros, asi la funcion cambia la
+ * linea y llena la estructura de quien llama */
 bool cmdParser_Parse(char *line, cmd_t *cmd);
 
 #endif /* _CMD_PARSER_H_ */

@@ -12,11 +12,11 @@
 #include "app.h"
 #include "system.h"
 
-#define TX_TIMEOUT_MS  100U  //tiempo maximo que se espera por una transmision
-#define RX_TIMEOUT_MS  10U   //cuanto espera app_Loop() por un byte
-#define TICK_PERIOD_MS 1000U //una linea "tick" por segundo
+#define TX_TIMEOUT_MS  100U  //tiempo maximo que espera al transmitir
+#define RX_TIMEOUT_MS  10U   //cuanto espera por un byte en la recepcion
+#define TICK_PERIOD_MS 1000U //imprime un tick cada segundo
 
-static UART_HandleTypeDef huart2; //static: solo este archivo lo usa
+static UART_HandleTypeDef huart2; //static, solo este archivo lo usa
 
 static void uart2_Init(void);
 static void uart2_SendText(const char *text);
@@ -28,8 +28,8 @@ void app_Init(void)
 	uart2_SendText("\r\nStage 1: polling. Type something.\r\n");
 }
 
-/* Cada segundo imprime un tick; el resto del tiempo espera un byte y lo
- * describe. Mientras espera dentro de HAL_UART_Receive() no corre nada mas. */
+/* Cada segundo imprime un tick, el resto del tiempo espera un byte y lo
+ * describe. Mientras espera en HAL_UART_Receive() no pasa nada mas */
 void app_Loop(void)
 {
 	static uint32_t last_tick_ms = 0U;
@@ -49,8 +49,9 @@ void app_Loop(void)
 		uart2_SendText(msg);
 	}
 
-	/* Espera hasta 10 ms por un byte; si llega, lo describe. HAL_UART_Receive
-	 * devuelve HAL_OK si llego el byte y HAL_TIMEOUT si no */
+	/* Espera hasta 10 ms por un byte, si llega lo describe. HAL_UART_Receive
+	 * da HAL_OK si llego el byte y HAL_TIMEOUT si no. &byte_aux es la
+	 * direccion de la variable, ahi deja la HAL el byte que llega */
 	if (HAL_UART_Receive(&huart2, &byte_aux, 1U, RX_TIMEOUT_MS) == HAL_OK)
 	{
 		/* Si el byte es imprimible lo muestra; si no (como el Enter) muestra
@@ -68,8 +69,8 @@ void app_Loop(void)
 	}
 }
 
-/* USART2 a 115200 8N1 en PA2/PA3, en el mismo orden que heartbeat_Init():
- * relojes, pines, periferico. Sin interrupciones en esta etapa. */
+/* Configura USART2 a 115200 8N1 en PA2 y PA3, en el mismo orden del
+ * heartbeat, relojes, pines y periferico. Aqui no se usan interrupciones */
 static void uart2_Init(void)
 {
 	GPIO_InitTypeDef gpio = {0};
@@ -81,10 +82,12 @@ static void uart2_Init(void)
 	//Pines de la UART: PA2 (TX) y PA3 (RX) con AF7
 	gpio.Pin       = GPIO_PIN_2 | GPIO_PIN_3;
 	gpio.Mode      = GPIO_MODE_AF_PP;
-	//pull-up porque una linea UART en reposo esta en alto
+	//pull-up porque la linea de la UART en reposo esta en alto
 	gpio.Pull      = GPIO_PULLUP;
 	gpio.Speed     = GPIO_SPEED_FREQ_HIGH;
 	gpio.Alternate = GPIO_AF7_USART2;
+	/* GPIOA es un puntero a los registros del puerto y &gpio la direccion de
+	 * la estructura con la configuracion del pin */
 	HAL_GPIO_Init(GPIOA, &gpio);
 
 	//Configurando USART2: 115200 baudios, 8N1, transmision y recepcion
@@ -96,7 +99,9 @@ static void uart2_Init(void)
 	huart2.Init.Mode         = UART_MODE_TX_RX;
 	huart2.Init.HwFlowCtl    = UART_HWCONTROL_NONE;
 	huart2.Init.OverSampling = UART_OVERSAMPLING_16;
-	//HAL_UART_Init: escribe los registros de la USART con lo del handle
+	/* HAL_UART_Init escribe los registros de la USART con lo que dejamos en
+	 * el handle. &huart2 es la direccion del handle (un puntero), asi la HAL
+	 * puede leer y escribir su configuracion */
 	if (HAL_UART_Init(&huart2) != HAL_OK)
 	{
 		Error_Handler();
@@ -105,11 +110,15 @@ static void uart2_Init(void)
 	//NVIC: nada que hacer, el polling no usa interrupciones
 }
 
-//Envia un string y espera a que salga completo (bloqueante)
+/* Envia un string y espera a que salga completo (bloqueante). text es un
+ * puntero (*) al primer caracter del string, no se copia el string, solo se
+ * pasa donde empieza */
 static void uart2_SendText(const char *text)
 {
-	/* HAL_UART_Transmit: manda los bytes y espera hasta TX_TIMEOUT_MS; el
-	 * (void) ignora el estado a proposito */
+	/* HAL_UART_Transmit manda los bytes y espera hasta TX_TIMEOUT_MS, el
+	 * (void) es para ignorar el resultado a proposito. (const uint8_t *)text
+	 * es un cast, el puntero es el mismo pero visto como bytes, que es lo
+	 * que pide la HAL */
 	(void)HAL_UART_Transmit(&huart2, (const uint8_t *)text,
 	                        (uint16_t)strlen(text), TX_TIMEOUT_MS);
 }

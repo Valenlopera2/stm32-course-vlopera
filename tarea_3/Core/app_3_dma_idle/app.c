@@ -13,12 +13,12 @@
 #include "app.h"
 #include "system.h"
 
-#define TX_TIMEOUT_MS 100U //tiempo maximo que se espera por una transmision
-//pequeno a proposito: facil de llenar en los experimentos
+#define TX_TIMEOUT_MS 100U //tiempo maximo que espera al transmitir
+//pequeno a proposito, asi es facil llenarlo en los experimentos
 #define RX_DMA_SIZE   32U
 
 static UART_HandleTypeDef huart2;        //handle de USART2
-//handle del DMA de recepcion; static porque la HAL guarda un puntero a el
+//handle del DMA de recepcion, static porque la HAL guarda un puntero a el
 static DMA_HandleTypeDef hdma_usart2_rx;
 //el DMA escribe aqui los bytes recibidos
 static uint8_t rx_dma_buf[RX_DMA_SIZE];
@@ -44,8 +44,8 @@ void app_Init(void)
 	uart2_StartRx();
 }
 
-/* Si el callback dejo un bloque, lo reclama y lo imprime; tambien reporta
- * los errores de recepcion */
+/* Si el callback dejo un bloque lo reclama y lo imprime, tambien avisa si
+ * hubo errores de recepcion */
 void app_Loop(void)
 {
 	static uint32_t reported_errors = 0U;
@@ -55,7 +55,7 @@ void app_Loop(void)
 
 	if (rx_event_ready)
 	{
-		//reclamando el evento: ningun callback puede cambiarlo en medio
+		//reclamando el evento, asi ningun callback lo cambia en medio
 		__disable_irq();
 		size_aux = rx_event_size;
 		type_aux = rx_event_type;
@@ -75,25 +75,25 @@ void app_Loop(void)
 	}
 }
 
-//---- Lado de la interrupcion ----
+//Lado de la interrupcion
 
-//Interrupcion de USART2: aqui llegan la linea IDLE y los errores de recepcion
+//Interrupcion de USART2, aqui llegan la linea IDLE y los errores de recepcion
 void USART2_IRQHandler(void)
 {
 	HAL_UART_IRQHandler(&huart2);
 }
 
-/* Interrupcion del DMA1 stream 5: aqui llegan "buffer lleno" (TC) y los
- * errores del DMA. Sin este vector la HAL no se entera de que el DMA
- * termino. */
+/* Interrupcion del DMA1 stream 5, aqui llegan buffer lleno (TC) y los
+ * errores del DMA. Sin esto la HAL no se entera de que el DMA termino */
 void DMA1_Stream5_IRQHandler(void)
 {
 	HAL_DMA_IRQHandler(&hdma_usart2_rx);
 }
 
-/* La HAL la llama justo antes de escribir los registros de la USART (dentro
- * de HAL_UART_Init). Es __weak en la HAL: definimos la nuestra. Reune todo
- * el hardware de USART2: relojes, pines, DMA y NVIC. */
+/* La HAL la llama justo antes de escribir los registros de la USART, dentro
+ * de HAL_UART_Init. En la HAL es __weak, definimos la nuestra. Junta todo el
+ * hardware de USART2, relojes, pines, DMA y NVIC. huart es un puntero al
+ * handle de la UART que disparo el callback */
 void HAL_UART_MspInit(UART_HandleTypeDef *huart)
 {
 	GPIO_InitTypeDef gpio = {0};
@@ -103,11 +103,11 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart)
 		return;
 	}
 
-	/* Habilitando el reloj de USART2, de GPIOA (sus pines) y del controlador
-	 * DMA1 */
+	//Habilitando el reloj de USART2, GPIOA (sus pines) y el controlador DMA1
 	__HAL_RCC_USART2_CLK_ENABLE();
 	__HAL_RCC_GPIOA_CLK_ENABLE();
-	//debe ir antes de HAL_DMA_Init o el DMA ignora lo que se le escriba
+	/* tiene que ir antes de HAL_DMA_Init, si no el DMA ignora lo que se le
+	 * escriba */
 	__HAL_RCC_DMA1_CLK_ENABLE();
 
 	//Pines de la UART: PA2 (TX) y PA3 (RX) con AF7
@@ -116,9 +116,11 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart)
 	gpio.Pull      = GPIO_PULLUP;
 	gpio.Speed     = GPIO_SPEED_FREQ_HIGH;
 	gpio.Alternate = GPIO_AF7_USART2;
+	/* GPIOA es un puntero a los registros del puerto y &gpio la direccion de
+	 * la estructura con la configuracion del pin */
 	HAL_GPIO_Init(GPIOA, &gpio);
 
-	//DMA de recepcion: stream 5, canal 4 es el de USART2_RX
+	//DMA de recepcion, el stream 5 canal 4 es el de USART2_RX
 	hdma_usart2_rx.Instance                 = DMA1_Stream5;
 	hdma_usart2_rx.Init.Channel             = DMA_CHANNEL_4;
 	//del registro de datos de la UART a memoria
@@ -133,39 +135,43 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart)
 	hdma_usart2_rx.Init.Mode                = DMA_NORMAL;
 	hdma_usart2_rx.Init.Priority            = DMA_PRIORITY_HIGH;
 	hdma_usart2_rx.Init.FIFOMode            = DMA_FIFOMODE_DISABLE;
+	//&hdma_usart2_rx es la direccion del handle del DMA
 	if (HAL_DMA_Init(&hdma_usart2_rx) != HAL_OK)
 	{
 		Error_Handler();
 	}
-	//el handle de la UART conoce su DMA (y al reves)
+	/* el handle de la UART conoce su DMA (y al reves). la HAL guarda en el
+	 * handle de la UART la direccion de hdma_usart2_rx, por eso es static */
 	__HAL_LINKDMA(huart, hdmarx, hdma_usart2_rx);
 
-	//NVIC: interrupcion del DMA (TC y errores) y de USART2 (IDLE y errores)
+	//NVIC, interrupcion del DMA (TC y errores) y de USART2 (IDLE y errores)
 	HAL_NVIC_SetPriority(DMA1_Stream5_IRQn, 2, 0);
 	HAL_NVIC_EnableIRQ(DMA1_Stream5_IRQn);
 	HAL_NVIC_SetPriority(USART2_IRQn, 2, 0);
 	HAL_NVIC_EnableIRQ(USART2_IRQn);
 }
 
-/* La HAL la llama, dentro de la interrupcion, cuando llego un bloque (IDLE o
- * TC). Size es la cantidad de bytes que hay ahora en rx_dma_buf. Anuncia el
- * bloque y reinicia la recepcion. */
+/* La HAL la llama dentro de la interrupcion cuando llega un bloque (IDLE o
+ * TC). Size es cuantos bytes hay ahora en rx_dma_buf. Anuncia el bloque y
+ * reinicia la recepcion */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
+	/* la flecha -> llega a un campo de lo que apunta el puntero, aqui
+	 * Instance dice cual USART disparo el callback */
 	if (huart->Instance == USART2)
 	{
 		rx_event_size = Size;
-		//por que termino: IDLE, TC o HT
+		//por que termino, IDLE, TC o HT
 		rx_event_type = HAL_UARTEx_GetRxEventType(huart);
 		rx_event_ready = true;
-		//el DMA llena el mismo buffer otra vez, desde el inicio
+		//el DMA vuelve a llenar el mismo buffer desde el inicio
 		uart2_StartRx();
 	}
 }
 
-/* La HAL la llama, dentro de la interrupcion, cuando USART2 reporta un
- * error. En modo DMA todo error detiene la recepcion: se anota y se
- * reinicia. */
+/* La HAL la llama dentro de la interrupcion cuando USART2 reporta un error.
+ * En modo DMA todo error detiene la recepcion, entonces se anota y se
+ * reinicia */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
 	if (huart->Instance == USART2)
@@ -176,10 +182,8 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 	}
 }
 
-//---- Funciones privadas ----
-
 /* Llena el handle de USART2 y llama a HAL_UART_Init(), que llama a
- * HAL_UART_MspInit(); aqui solo quedan los ajustes de la UART */
+ * HAL_UART_MspInit(). Aqui solo quedan los ajustes de la UART */
 static void uart2_Init(void)
 {
 	huart2.Instance          = USART2;
@@ -190,18 +194,21 @@ static void uart2_Init(void)
 	huart2.Init.Mode         = UART_MODE_TX_RX;
 	huart2.Init.HwFlowCtl    = UART_HWCONTROL_NONE;
 	huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+	/* &huart2 es la direccion del handle (un puntero), asi la HAL puede leer
+	 * y escribir su configuracion */
 	if (HAL_UART_Init(&huart2) != HAL_OK)
 	{
 		Error_Handler();
 	}
 }
 
-/* Arranca una recepcion por DMA en rx_dma_buf, hasta la linea IDLE o hasta
- * que el buffer se llene. La HAL enciende sola la interrupcion de medio
- * buffer (HT); aqui se apaga. */
+/* Arranca la recepcion por DMA en rx_dma_buf, hasta la linea IDLE o hasta
+ * que el buffer se llene. La HAL prende sola la interrupcion de medio buffer
+ * (HT), aqui se apaga */
 static void uart2_StartRx(void)
 {
-	//arranca el DMA y la interrupcion IDLE
+	/* arranca el DMA y la interrupcion IDLE. rx_dma_buf es un arreglo, sin &
+	 * ya es un puntero a su primer byte, ahi escribe el DMA */
 	if (HAL_UARTEx_ReceiveToIdle_DMA(&huart2, rx_dma_buf,
 	                                 RX_DMA_SIZE) == HAL_OK)
 	{
@@ -209,18 +216,20 @@ static void uart2_StartRx(void)
 	}
 }
 
-//Envia un string y espera a que salga completo (bloqueante)
+/* Envia un string y espera a que salga completo (bloqueante). text es un
+ * puntero (*) al primer caracter del string, no se copia el string, solo se
+ * pasa donde empieza */
 static void uart2_SendText(const char *text)
 {
 	(void)HAL_UART_Transmit(&huart2, (const uint8_t *)text,
 	                        (uint16_t)strlen(text), TX_TIMEOUT_MS);
 }
 
-/* Imprime un bloque como [TIPO nn bytes] 'texto'; los bytes que no se pueden
- * ver (como \r) salen como '.' */
+/* Imprime un bloque como [TIPO nn bytes] 'texto', lo que no se puede ver
+ * (como el \r) sale como un punto */
 static void print_Block(uint32_t event_type, uint16_t size)
 {
-	char name[5];                    //sitio para "IDLE" + '\0'
+	char name[5];                    //espacio para "IDLE" mas el '\0'
 	char text[RX_DMA_SIZE + 1U];
 	char msg[RX_DMA_SIZE + 32U];
 	uint16_t i;
@@ -242,14 +251,16 @@ static void print_Block(uint32_t event_type, uint16_t size)
 	}
 	text[size] = '\0';
 
+	//name es un arreglo y se pasa como puntero a su primer caracter
 	event_Name(event_type, name, sizeof name);
 	(void)snprintf(msg, sizeof msg, "[%s %2u bytes] '%s'\r\n",
 	               name, (unsigned int)size, text);
 	uart2_SendText(msg);
 }
 
-/* Escribe el nombre del evento en name[]; el arreglo es de quien llama, asi
- * que sigue existiendo al volver */
+/* Escribe el nombre del evento en name[]. El arreglo es de quien llama, asi
+ * que sigue existiendo cuando vuelve. name es un puntero al primer caracter
+ * de ese arreglo */
 static void event_Name(uint32_t event_type, char *name, size_t name_size)
 {
 	switch (event_type)

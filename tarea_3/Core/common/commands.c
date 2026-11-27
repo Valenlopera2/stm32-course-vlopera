@@ -16,9 +16,13 @@ static void cmd_Echo(const cmd_t *cmd, char *reply, size_t size);
 static void cmd_Pwm(const cmd_t *cmd, char *reply, size_t size);
 
 /* Ejecuta un comando ya analizado y escribe la respuesta en reply (una
- * linea). Con enum + switch cada llamada es directa, sin punteros a funcion. */
+ * linea). Con enum y switch cada llamada es directa, sin punteros a funcion.
+ * cmd y reply son punteros, asi se lee el comando y se escribe la respuesta
+ * sin copiar nada */
 void commands_Execute(const cmd_t *cmd, char *reply, size_t size)
 {
+	/* cmd es un puntero y la flecha -> llega a un campo de la estructura a
+	 * la que apunta */
 	if (cmd->too_many_args)
 	{
 		//snprintf escribe en reply sin pasarse de size
@@ -35,7 +39,7 @@ void commands_Execute(const cmd_t *cmd, char *reply, size_t size)
 		break;
 	case CMD_INFO:
 		(void)snprintf(reply, size, "uptime %lu ms, blink %lu ms",
-		               //HAL_GetTick: ms desde que arranco el SysTick
+		               //HAL_GetTick da los ms desde que arranco el SysTick
 		               (unsigned long)HAL_GetTick(),
 		               (unsigned long)heartbeat_GetPeriod());
 		break;
@@ -56,11 +60,13 @@ void commands_Execute(const cmd_t *cmd, char *reply, size_t size)
 	}
 }
 
-/* blink <ms>: revisa que el argumento sea un entero en el rango y cambia el
+/* blink <ms>, revisa que el argumento sea un entero en el rango y cambia el
  * periodo del heartbeat */
 static void cmd_Blink(const cmd_t *cmd, char *reply, size_t size)
 {
-	char *end = NULL; //strtol deja aqui donde dejo de leer numeros
+	/* puntero, strtol deja aqui donde dejo de leer numeros (empieza en NULL,
+	 * o sea apuntando a nada) */
+	char *end = NULL;
 	long period_ms;
 
 	if (cmd->argc != 1U)
@@ -69,7 +75,8 @@ static void cmd_Blink(const cmd_t *cmd, char *reply, size_t size)
 		return;
 	}
 
-	//strtol: texto a numero (base 10)
+	/* strtol pasa el texto a numero (base 10). &end es la direccion del
+	 * puntero end, asi strtol lo puede llenar */
 	period_ms = strtol(cmd->argv[0], &end, 10);
 	if ((end == cmd->argv[0]) || (*end != '\0'))
 	{
@@ -88,8 +95,8 @@ static void cmd_Blink(const cmd_t *cmd, char *reply, size_t size)
 	}
 }
 
-/* echo <text>: devuelve los argumentos separados por un espacio. Se detiene
- * antes si reply se llena; el texto siempre termina en '\0'. */
+/* echo <text>, devuelve los argumentos separados por un espacio. Se detiene
+ * antes si reply se llena y el texto siempre termina en '\0' */
 static void cmd_Echo(const cmd_t *cmd, char *reply, size_t size)
 {
 	size_t used = 0U; //caracteres que ya hay en reply
@@ -99,13 +106,15 @@ static void cmd_Echo(const cmd_t *cmd, char *reply, size_t size)
 	reply[0] = '\0'; //sin argumentos la respuesta queda vacia
 	for (i = 0U; i < cmd->argc; i++)
 	{
-		/* En el primer sitio libre: un espacio (menos antes de la palabra 1)
-		 * y la palabra */
+		/* En el primer sitio libre, un espacio (menos antes de la palabra 1)
+		 * y la palabra. &reply[used] es la direccion del primer sitio libre
+		 * de reply */
 		written = snprintf(&reply[used], size - used, "%s%s",
 		                   (i == 0U) ? "" : " ", cmd->argv[i]);
 
-		/* snprintf devuelve cuantos caracteres manejo, sin el '\0'. Negativo
-		 * = error; igual o mayor que el espacio = quedo cortado: parar aqui */
+		/* snprintf devuelve cuantos caracteres manejo, sin el '\0'. Si es
+		 * negativo hubo error y si es igual o mayor al espacio quedo
+		 * cortado, entonces se para aqui */
 		if ((written < 0) || ((size_t)written >= (size - used)))
 		{
 			break;
@@ -114,11 +123,13 @@ static void cmd_Echo(const cmd_t *cmd, char *reply, size_t size)
 	}
 }
 
-/* pwm <percent>: revisa que el argumento sea un entero de 0 a 100 y cambia
+/* pwm <percent>, revisa que el argumento sea un entero de 0 a 100 y cambia
  * el ciclo de trabajo */
 static void cmd_Pwm(const cmd_t *cmd, char *reply, size_t size)
 {
-	char *end = NULL; //strtol deja aqui donde dejo de leer numeros
+	/* puntero, strtol deja aqui donde dejo de leer numeros (empieza en NULL,
+	 * o sea apuntando a nada) */
+	char *end = NULL;
 	long percent;
 
 	if (cmd->argc != 1U)
