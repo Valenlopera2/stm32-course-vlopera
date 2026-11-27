@@ -1,6 +1,6 @@
 /*
- * pwm.c
- * TIM3 canal 1 en PA6 (Arduino D12), 1 kHz, ciclo de trabajo de 0 a 100 %.
+ * pwm.c  (Etapa 5)
+ * TIM3 canal 1 en PA6, 1 kHz, ciclo de trabajo de 0 a 100 %.
  * Autor: Valentina Lopera Urrego
  */
 

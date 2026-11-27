@@ -1,6 +1,6 @@
 /*
- * pwm.h
- * Una salida PWM: TIM3 canal 1 en PA6 (Arduino D12), 1 kHz
+ * pwm.h  (Etapa 5)
+ * Una salida PWM: TIM3 canal 1 en PA6, 1 kHz
  * Autor: Valentina Lopera Urrego
  */
 

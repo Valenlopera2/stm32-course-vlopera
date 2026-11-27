@@ -1,9 +1,30 @@
 /*
- * app.c  (Etapa 2 - recepcion por interrupcion)
- * USART2 recibe un byte por interrupcion y lo guarda en un ring buffer;
- * app_Loop() arma lineas y ejecuta comandos: help, info, blink <ms>,
- * echo <texto>.
- * Autor: Valentina Lopera Urrego
+ ******************************************************************************
+ * ETAPA 2 - recepción por interrupción. Valentina Lopera Urrego
+ * (Taller V, 2026-S2)
+ *
+ * DESCRIPCIÓN DEL SISTEMA
+ * USART2 recibe un byte por interrupción y no se pierde ninguno. Con los bytes
+ * se arma una línea, se analiza y se ejecuta un comando: help, info,
+ * blink <ms> y echo <texto>. (El comando pwm está en la tabla pero responde
+ * que no está iniciado, porque esta etapa no llama a pwm_Init.)
+ *
+ * HARDWARE UTILIZADO
+ * - Tarjeta Nucleo STM32F411RE, reloj interno HSI de 16 MHz.
+ * - LED LD2 en PA5 (heartbeat, TIM2, 250 ms), el comando blink cambia su
+ *   periodo.
+ * - USART2 en PA2 (TX) y PA3 (RX), AF7, 115200 baudios 8N1, por el ST-LINK.
+ *
+ * FUNCIONAMIENTO
+ * HAL_UART_Receive_IT pide un byte y vuelve de una. Cuando llega, la HAL llama
+ * a HAL_UART_RxCpltCallback, que lo guarda en un ring buffer de 64 bytes (la
+ * interrupción escribe en rx_head y app_Loop() lee en rx_tail) y pide el
+ * siguiente. Si hay un error, HAL_UART_ErrorCallback lo anota y reinicia la
+ * recepción. app_Loop() vacía el ring, line_AddByte() arma la línea (acepta
+ * \r, \n o \r\n), cmdParser_Parse() la parte en palabras y commands_Execute()
+ * responde. USART2 tiene prioridad 2, más urgente que el heartbeat (3). La
+ * transmisión sigue siendo bloqueante.
+ ******************************************************************************
  */
 
 #include <stdbool.h>

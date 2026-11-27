@@ -1,11 +1,43 @@
 /*
- * app.c  (Etapa 4 - recepcion ping-pong, transmision por DMA y comandos)
- * Diseno final. La recepcion usa dos bloques (A y B) que se turnan, asi el
- * DMA nunca escribe en el bloque que app_Loop() esta leyendo. La transmision
- * tambien va por DMA, de modo que enviar una respuesta ya no detiene el
- * programa. Encima vuelven el ensamblador de lineas, el parser y los
- * comandos de la etapa 2.
- * Autor: Valentina Lopera Urrego
+ ******************************************************************************
+ * ETAPAS 4 Y 5 - ping-pong, TX por DMA, comandos y pwm.
+ * Valentina Lopera Urrego (Taller V, 2026-S2)
+ *
+ * DESCRIPCIÓN DEL SISTEMA
+ * Diseño final (etapa 4). La recepción usa dos bloques (A y B) que se turnan,
+ * y la transmisión también va por DMA, así que responder ya no detiene el
+ * programa. Encima están el armado de líneas, el parser y los comandos.
+ * La etapa 5 no es una aplicación aparte: agrega a esta misma el comando pwm
+ * y el módulo pwm.c, y app_Init() llama a pwm_Init().
+ *
+ * HARDWARE UTILIZADO
+ * - Tarjeta Nucleo STM32F411RE, reloj interno HSI de 16 MHz.
+ * - LED LD2 en PA5 (heartbeat, TIM2, 250 ms).
+ * - USART2 en PA2 (TX) y PA3 (RX), AF7, 115200 baudios 8N1, por el ST-LINK.
+ * - DMA1 stream 5 canal 4 (RX) y stream 6 canal 4 (TX).
+ * - Etapa 5: LED externo en PA6 (TIM3_CH1) con resistencia de 330 Ω a 1 kΩ
+ *   a GND, PWM de 1 kHz controlado por el comando pwm.
+ *
+ * FUNCIONAMIENTO
+ * Cada bloque de recepción tiene un indicador ready que dice de quién es: si
+ * es false lo llena el DMA y si es true lo lee app_Loop(). Si los dos están
+ * ocupados, la recepción se pausa y avisa que se perdieron datos, pero nunca
+ * se corrompen. Cada byte de cada bloque pasa por line_AddByte(), así un
+ * comando partido entre dos bloques se vuelve a armar. Para transmitir,
+ * uart2_SendText() solo copia a tx_fill y uart2_Flush(), al final de
+ * app_Loop(), lo pasa a tx_dma_buf y arranca el DMA; tx_busy se libera en
+ * HAL_UART_TxCpltCallback. Hay tres vectores: USART2, DMA1 stream 5 y DMA1
+ * stream 6.
+ *
+ * Comandos (se escriben en la terminal y terminan con Enter):
+ *
+ *   Comando        Respuesta
+ *   help           lista los comandos
+ *   info           uptime en ms y periodo del LED
+ *   blink <ms>     cambia el periodo del LED (50 a 5000 ms)
+ *   echo <texto>   devuelve el texto
+ *   pwm <0..100>   ciclo de trabajo del LED de PA6 (etapa 5)
+ ******************************************************************************
  */
 
 #include <stdbool.h>

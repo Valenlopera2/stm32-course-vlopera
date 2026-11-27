@@ -1,9 +1,26 @@
 /*
- * app.c  (Etapa 1 - UART por polling)
- * USART2 con llamadas bloqueantes: HAL_UART_Transmit y HAL_UART_Receive.
- * Imprime un banner, una linea "tick" cada segundo y describe cada tecla
- * recibida.
- * Autor: Valentina Lopera Urrego
+ ******************************************************************************
+ * ETAPA 1 - UART por polling. Valentina Lopera Urrego (Taller V, 2026-S2)
+ *
+ * DESCRIPCIÓN DEL SISTEMA
+ * La tarjeta habla por el puerto serie con llamadas bloqueantes. Imprime un
+ * banner al arrancar, una línea "tick" cada segundo y describe cada tecla que
+ * se escribe en la terminal.
+ *
+ * HARDWARE UTILIZADO
+ * - Tarjeta Nucleo STM32F411RE, reloj interno HSI de 16 MHz.
+ * - LED LD2 en PA5 (heartbeat, TIM2, 250 ms).
+ * - USART2 en PA2 (TX) y PA3 (RX), AF7, 115200 baudios 8N1. Va al ST-LINK y
+ *   aparece en el PC como /dev/ttyACM0, solo se necesita el cable USB.
+ *
+ * FUNCIONAMIENTO
+ * uart2_Init() sigue el mismo orden de siempre: relojes, pines y periférico.
+ * app_Loop() cada segundo manda un tick con HAL_UART_Transmit y el resto del
+ * tiempo espera hasta 10 ms un byte con HAL_UART_Receive. Las dos llamadas
+ * bloquean a la CPU mientras esperan, y si llegan bytes mientras se está
+ * imprimiendo, el receptor se desborda (overrun) y los pierde. Eso lo arregla
+ * la etapa 2.
+ ******************************************************************************
  */
 
 #include <stdio.h>

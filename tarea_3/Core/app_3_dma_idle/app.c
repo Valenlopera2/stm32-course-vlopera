@@ -1,9 +1,29 @@
 /*
- * app.c  (Etapa 3 - recepcion por DMA terminada por la linea IDLE)
- * El DMA1 copia cada byte de USART2 a un buffer sin ayuda de la CPU y la linea
- * IDLE avisa cuando termino una rafaga. Esta etapa solo imprime cada bloque;
- * los comandos vuelven en la etapa 4.
- * Autor: Valentina Lopera Urrego
+ ******************************************************************************
+ * ETAPA 3 - DMA y línea IDLE. Valentina Lopera Urrego (Taller V, 2026-S2)
+ *
+ * DESCRIPCIÓN DEL SISTEMA
+ * La recepción la hace el DMA sin la CPU, y la línea IDLE avisa cuando
+ * terminó una ráfaga. En esta etapa solo se imprime cada bloque recibido, por
+ * ejemplo [IDLE 11 bytes] 'hello world'. Los comandos vuelven en la etapa 4.
+ *
+ * HARDWARE UTILIZADO
+ * - Tarjeta Nucleo STM32F411RE, reloj interno HSI de 16 MHz.
+ * - LED LD2 en PA5 (heartbeat, TIM2, 250 ms).
+ * - USART2 en PA2 (TX) y PA3 (RX), AF7, 115200 baudios 8N1, por el ST-LINK.
+ * - DMA1 stream 5, canal 4 (USART2_RX), buffer de 32 bytes.
+ *
+ * FUNCIONAMIENTO
+ * HAL_UART_MspInit() junta el hardware de USART2: relojes, pines, DMA y NVIC.
+ * HAL_UARTEx_ReceiveToIdle_DMA arranca el DMA y la interrupción IDLE. El
+ * bloque termina con IDLE (la línea quedó en alto una trama) o con TC (el
+ * buffer se llenó), y HT (medio buffer) se apaga. La HAL llama a
+ * HAL_UARTEx_RxEventCallback, que anuncia el bloque con rx_event_ready y
+ * reinicia la recepción. Hay dos vectores, USART2_IRQHandler (IDLE y errores)
+ * y DMA1_Stream5_IRQHandler (buffer lleno). Con un solo buffer, si app_Loop()
+ * tarda en imprimir, el DMA lo sobrescribe, y una ráfaga de más de 32 bytes se
+ * parte en dos bloques. Eso lo arregla la etapa 4.
+ ******************************************************************************
  */
 
 #include <stdbool.h>
