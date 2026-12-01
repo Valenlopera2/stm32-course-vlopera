@@ -13,12 +13,14 @@
  ** MCO1 -> PA8 (D7), AF00: saca HSI, LSE o PLL con preescaler /1 a /5 (para el osciloscopio)
  *
  ** I2C1 - AF04, 400 kHz (modo rapido): pantalla y acelerometro
- * - SCL -> PB8 (D15)   SDA -> PB9 (D14)
+ * - SCL -> PB6, AF04   SDA -> PB7, AF04
  * - OLED SSD1306 0.96" 128x64 ...... 0x3C
  * - MPU6050 (GY-521) ............... 0x68 (AD0 en GND) o 0x69 (AD0 a 3.3 V): se detecta solo
+ * - INT del MPU6050 -> PB5 (EXTI5, flanco de subida): un pulso cada 1 ms (dato listo)
+ * - Lectura de la captura por DMA: I2C1_RX = DMA1 stream 0 canal 1
  *
  ** I2C2 - 100 kHz (modo estandar): Tiny RTC, en su propio bus porque el DS1307 no va mas rapido
- * - SCL -> PB10 (D6), AF04   SDA -> PB3 (D3), AF09
+ * - SCL -> PB10, AF04   SDA -> PB9, AF09 (en esta placa PB3 no esta conectado)
  * - Tiny RTC DS1307 ................ 0x68 (VCC a 5 V; la pila CR2032 solo es respaldo)
  * - EEPROM AT24C32 del modulo ...... 0x50 (no se usa)
  *
@@ -44,15 +46,27 @@
  * - MCO1 (PA8): por defecto el PLL / 5 = 20 MHz. Con los comandos mco se cambia la fuente
  *   (HSI 16 MHz, LSE 32.768 kHz, PLL 100 MHz) y el preescaler (/1 a /5).
  *
- * - TIM3 interrumpe cada 50 ms: periodo de muestreo (20 muestras por segundo).
- *   Cada muestra: el MPU6050 por I2C, la grafica y la tira.
+ * - TIM3 interrumpe cada 50 ms: lectura "en vivo" del MPU6050 para la pantalla y la tira.
+ *
+ * - Captura a 1 kHz (comando accel capture): el MPU6050 genera un pulso en INT cada 1 ms
+ *   (SMPLRT_DIV = 0, DLPF de 184 Hz). Ese pulso entra por PB5 (EXTI5) y en su callback se
+ *   arranca la lectura de los 6 bytes por I2C con DMA (~0.2 ms a 400 kHz). Cuando el DMA
+ *   termina, HAL_I2C_MemRxCpltCallback guarda la muestra en cap_x, cap_y, cap_z (int16_t,
+ *   512 datos cada uno, en cuentas del sensor: 16384 = 1 g). 512 muestras = 512 ms.
+ *   Mientras dura la captura, la pantalla y la lectura en vivo no usan el bus I2C1.
+ *   Al terminar se calcula la frecuencia de la senal (cruces por el promedio) y
+ *   accel dump manda las 512 muestras "x,y,z" en mg para verlas en CoolTerm (View > Chart).
  *
  * - OLED: cada 2 muestras (100 ms) se dibuja un cuadro en un framebuffer de
  *   1024 bytes y se manda una pagina (128 bytes, ~12 ms a 100 kHz) por cada
  *   pasada de la FSM, asi nunca se bloquea 100 ms seguidos.
  *
- * - USART2 a 115200 8N1. La recepcion es por interrupcion, un byte a la vez;
- *   con Enter la linea pasa a la FSM como EV_CMD_READY.
+ * - USART2 a 115200 8N1 con DMA, igual que la etapa 4 de la tarea 3:
+ *   Recepcion: dos bloques de 32 bytes (A y B) que se turnan ("ping-pong"). El DMA1 stream 5
+ *   llena un bloque hasta que la linea queda en silencio (IDLE) o se llena; el callback se lo
+ *   entrega a la FSM (EV_RX_BLOCK) y sigue recibiendo en el otro.
+ *   Transmision: uart_Print() solo copia el texto a tx_fill; en cada pasada de la FSM,
+ *   uart_Flush() lo pasa a tx_dma_buf y el DMA1 stream 6 lo envia mientras la CPU sigue.
  *
  * - SPI1 a 6.25 MHz (100 MHz / 16, 160 ns por bit): cada bit del WS2812B son 8 bits
  *   de SPI (un byte, 1.28 us): 0 -> 11100000 (alto 480 ns), 1 -> 11111000 (alto 800 ns).
@@ -63,14 +77,16 @@
  *
  *   Estado actual     Evento              Estado siguiente   Accion [ENTER]
  *   ----------------  ------------------  -----------------  -----------------------------------
- *   STATE_IDLE        EV_ECHO             STATE_ECHO         -
- *   STATE_IDLE        EV_CMD_READY        STATE_COMMAND      -
+ *   STATE_IDLE        EV_RX_BLOCK         STATE_RX           -
+ *   STATE_IDLE        EV_CAPTURE_DONE     STATE_CAPTURE      -
+ *   STATE_IDLE        EV_DUMP             STATE_DUMP         -
  *   STATE_IDLE        EV_SAMPLE_TICK      STATE_SAMPLE       -
  *   STATE_IDLE        EV_BLINK_TICK       STATE_BLINK        -
  *   STATE_IDLE        EV_OLED_PAGE        STATE_FLUSH        -
  *   STATE_IDLE        EV_FRAME_TICK       STATE_DRAW         -
- *   STATE_ECHO        (incondicional)     STATE_IDLE         echo_Send()
- *   STATE_COMMAND     (incondicional)     STATE_IDLE         command_Execute()
+ *   STATE_RX          (incondicional)     STATE_IDLE         rx_Process(): eco, lineas y comandos
+ *   STATE_CAPTURE     (incondicional)     STATE_IDLE         capture_Report(): frecuencia y resumen
+ *   STATE_DUMP        (incondicional)     STATE_IDLE         dump_Step(): unas lineas de las 512
  *   STATE_SAMPLE      (incondicional)     STATE_LEDS         sample_Process()
  *   STATE_LEDS        (incondicional)     STATE_IDLE         leds_Update()
  *   STATE_BLINK       (incondicional)     STATE_IDLE         led_Toggle()
@@ -80,7 +96,7 @@
  *
  * Comandos (CoolTerm 115200 8N1; el eco lo hace la placa, "Local Echo" apagado):
  *   help | info | scan | mco | mco hsi|lse|pll | mco div 1..5 | accel | mode clock|accel|led
- *   time HH:MM:SS | date DD/MM/AA | axis x|y|z|all | zero [off] | stream accel|off
+ *   rtc | rtc check | rtc 12h|24h | rtc fecha dmy|mdy|ymd|texto | accel | accel capture | accel dump | axis x|y|z|all | zero [off]
  *   led auto|off|rainbow|red|green|blue|white|R G B | bright 0..100
  ******************************************************************************
  */
@@ -101,19 +117,22 @@
 #define SAMPLE_MS        50U   //Periodo de muestreo del TIM3
 #define FRAMES_EVERY     2U    //Un cuadro de la OLED cada 2 muestras (100 ms)
 #define LINE_MAX         63U   //Comando mas largo que se acepta
+#define RX_BLOCK_SIZE    32U   //Tamano de cada bloque de recepcion (A y B)
+#define TX_BUF_SIZE      1024U //Tamano de los buffers de transmision
 #define GRAPH_TOP        11    //Primera fila de la grafica (arriba van los numeros)
 #define GRAPH_BOTTOM     63    //Ultima fila de la grafica
 #define GRAPH_CENTER     ((GRAPH_TOP + GRAPH_BOTTOM) / 2) //Fila del 0 g
 #define GRAPH_HALF       ((GRAPH_BOTTOM - GRAPH_TOP) / 2) //Pixeles de 0 a 2 g
 #define LED_MAX_LEVEL    128U  //Brillo maximo de la tira (de 255)
-#define STREAM_ACCEL     1     //stream accel: "ax,ay,az" en mg
+#define CAP_N            512U  //Muestras por eje en cada captura (512 ms a 1 kHz)
 
 //Estados de la FSM (el QUE)
 typedef enum {
 	STATE_IDLE, //Reposo: espera un evento sin hacer nada mas (no bloquea)
-	STATE_ECHO, //Devuelve a la terminal las teclas que llegaron (eco)
-	STATE_COMMAND, //Ejecuta la linea que llego por la terminal
-	STATE_SAMPLE, //Lee el MPU6050, guarda la muestra y la manda al PC (cada 50 ms)
+	STATE_RX, //Procesa un bloque recibido por DMA: eco, armado de lineas y comandos
+	STATE_CAPTURE, //Termino la captura de 512 muestras: frecuencia y resumen
+	STATE_DUMP, //Envia unas lineas mas de "accel dump" (sin bloquear)
+	STATE_SAMPLE, //Lee el MPU6050 en vivo para la pantalla y la tira (cada 50 ms)
 	STATE_LEDS, //Calcula los colores y manda la tira por DMA
 	STATE_BLINK, //Cambia el LED de PH1
 	STATE_DRAW, //Dibuja un cuadro completo en el framebuffer
@@ -125,8 +144,9 @@ typedef enum {
 //Eventos de la FSM
 typedef enum {
 	EV_NONE, //No ha ocurrido nada
-	EV_ECHO, //Hay teclas pendientes de devolver a la terminal
-	EV_CMD_READY, //Llego una linea completa por la UART
+	EV_RX_BLOCK, //El DMA de la UART entrego un bloque de bytes
+	EV_CAPTURE_DONE, //Llegaron las 512 muestras de la captura a 1 kHz
+	EV_DUMP, //Hay lineas de "accel dump" por enviar y espacio en el buffer de TX
 	EV_SAMPLE_TICK, //Vencio el periodo de muestreo (50 ms)
 	EV_BLINK_TICK, //Vencio el periodo del blinky (250 ms)
 	EV_OLED_PAGE, //Quedan paginas del cuadro por mandar
@@ -156,6 +176,9 @@ I2C_HandleTypeDef hi2c1;
 I2C_HandleTypeDef hi2c2;
 SPI_HandleTypeDef hspi1;
 DMA_HandleTypeDef hdma_spi1_tx;
+DMA_HandleTypeDef hdma_i2c1_rx; //DMA1 stream 0 canal 1 (lectura del MPU6050 en la captura)
+DMA_HandleTypeDef hdma_usart2_rx; //DMA1 stream 5 canal 4
+DMA_HandleTypeDef hdma_usart2_tx; //DMA1 stream 6 canal 4
 
 //Variables de la FSM
 State_t current_state = STATE_IDLE; //Estado actual, siempre inicia en reposo
@@ -164,21 +187,49 @@ uint8_t state_entry_flag = 1; //Vale 1 al llegar a un estado para que su [ENTER]
 //Banderas que dejan los callbacks (volatile: cambian fuera del flujo normal)
 volatile uint8_t sample_flag = 0; //TIM3
 volatile uint8_t blink_flag = 0; //TIM4
-volatile uint8_t cmd_ready = 0; //UART, hay una linea en cmd_buf
 
-//Recepcion de la UART
-uint8_t rx_byte = 0; //Donde HAL_UART_Receive_IT deja cada byte
+//Captura a 1 kHz: 512 muestras por eje, en cuentas del sensor (int16_t, como las entrega el MPU6050)
+int16_t cap_x[CAP_N];
+int16_t cap_y[CAP_N];
+int16_t cap_z[CAP_N];
+volatile uint16_t cap_index = 0; //Siguiente posicion de los arreglos
+volatile uint8_t cap_active = 0; //1 mientras se captura (la pantalla y la lectura en vivo no usan I2C1)
+volatile uint8_t cap_done_flag = 0; //1 cuando llegaron las 512 (lo convierte la FSM en EV_CAPTURE_DONE)
+volatile uint8_t cap_dma_busy = 0; //1 mientras el DMA lee una muestra
+volatile uint16_t cap_missed = 0; //Pulsos de INT que llegaron con el DMA ocupado (muestras perdidas)
+uint8_t cap_raw[6]; //XH XL YH YL ZH ZL que deja el DMA
+uint8_t cap_valid = 0; //1 si hay una captura completa para "accel dump"
+uint32_t cap_start_tick = 0; //Para medir cuanto duro la captura
+volatile uint32_t cap_t_first = 0; //Ciclos del CPU (DWT->CYCCNT) cuando llego la primera muestra
+volatile uint32_t cap_t_last = 0; //Ciclos del CPU cuando llego la ultima muestra
+uint16_t dump_index = 0; //Siguiente linea de "accel dump"
+uint8_t dump_active = 0; //1 mientras se envian las 512 lineas
+
+//Recepcion de la UART por DMA (ping-pong)
+uint8_t rx_block[2][RX_BLOCK_SIZE]; //Bloques A (0) y B (1): el DMA escribe aqui
+volatile uint16_t rx_size[2] = {0, 0}; //Bytes recibidos en cada bloque
+volatile uint8_t rx_ready[2] = {0, 0}; //1: el bloque es de la FSM. 0: es del DMA
+volatile uint8_t rx_dma_index = 0; //Bloque que esta llenando el DMA
+volatile uint8_t rx_paused = 0; //1: los dos bloques estan ocupados, no hay recepcion
+uint8_t rx_read_index = 0; //Bloque que le toca procesar a la FSM
 char rx_line[LINE_MAX + 1]; //Linea que se esta escribiendo
 uint8_t rx_len = 0; //Caracteres de rx_line
-char cmd_buf[LINE_MAX + 1]; //Linea completa que procesa STATE_COMMAND
-volatile char echo_buf[32]; //Teclas por devolver: el callback escribe en echo_head y la FSM lee en echo_tail
-volatile uint8_t echo_head = 0;
-volatile uint8_t echo_tail = 0;
+uint8_t rx_prev = 0; //Byte anterior, para tratar \r\n como un solo Enter
+
+//Transmision de la UART por DMA
+char tx_fill[TX_BUF_SIZE]; //Aqui se acumula el texto por enviar
+uint16_t tx_fill_len = 0; //Cuanto texto hay en tx_fill
+uint8_t tx_dma_buf[TX_BUF_SIZE]; //El DMA lee de aqui mientras envia
+volatile uint8_t tx_busy = 0; //1 mientras el DMA esta enviando
+
+//Comando "rtc check": se lee el RTC, y 1.5 s despues se vuelve a leer para ver si avanzo
+uint8_t rtc_check_pending = 0;
+uint32_t rtc_check_tick = 0;
+rtc_time_t rtc_check_first;
 
 //Estado de la aplicacion
 Mode_t mode = MODE_CLOCK; //Modo de la pantalla
 uint8_t graph_axis = 3; //0 = X, 1 = Y, 2 = Z, 3 = los tres
-uint8_t stream_on = 0; //Que se manda al PC en cada muestra: 0 nada o STREAM_ACCEL
 uint32_t mco_source = RCC_MCO1SOURCE_PLLCLK; //Fuente actual del MCO1
 uint32_t mco_div = RCC_MCODIV_5; //Preescaler actual del MCO1
 const uint32_t mco_div_table[5] = {RCC_MCODIV_1, RCC_MCODIV_2, RCC_MCODIV_3, RCC_MCODIV_4, RCC_MCODIV_5}; //Preescaler 1..5
@@ -188,13 +239,10 @@ uint8_t led_rgb[3] = {255, 255, 255}; //Color de LED_COLOR
 int16_t bright_pct = 30; //Brillo de la tira en % (comando bright)
 accel_t accel = {0, 0, 0}; //Ultima muestra del MPU6050 en mg
 uint8_t accel_ok = 0; //1 si la ultima lectura salio bien
+uint8_t date_fmt = 0; //Formato de la fecha: 0 DD/MM/AA, 1 MM/DD/AA, 2 AAAA-MM-DD, 3 DD MES AA (rtc fecha)
 uint8_t frame_count = 0; //Muestras desde el ultimo cuadro
 uint8_t frame_flag = 0; //Toca dibujar un cuadro
 uint8_t pages_left = 0; //Paginas del cuadro que faltan por mandar
-
-//Reloj por software (mientras el Tiny RTC no tenga pila): fecha y hora de referencia + ms que pasaron
-rtc_time_t soft_base = {0, 0, 0, 1, 1, 1, 26}; //Se llena con la hora de compilacion al arrancar
-uint32_t soft_base_tick = 0; //HAL_GetTick() cuando se puso soft_base
 
 //Grafica: ultimas 128 muestras de cada eje en mg
 int16_t graph[3][OLED_WIDTH];
@@ -202,27 +250,37 @@ uint8_t graph_head = 0; //Donde va la siguiente muestra
 uint8_t graph_count = 0; //Cuantas hay (maximo 128)
 
 const char *day_names[8] = {"?", "Lunes", "Martes", "Miercoles", "Jueves", "Viernes", "Sabado", "Domingo"};
+const char *month_names[13] = {"???", "ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"};
+const char *date_fmt_names[4] = {"dmy", "mdy", "ymd", "texto"};
 
 //Cabecera de funciones
 
 //Drivers de la FSM (el COMO)
 Event_t get_next_event(void); //Lee y limpia las banderas y las convierte en UN evento
-void sample_Process(void); //MPU6050, grafica y envio al PC
+void sample_Process(void); //MPU6050 en vivo y grafica de la pantalla
+void capture_Start(void); //Arranca la captura de 512 muestras a 1 kHz
+void capture_Report(void); //Resumen de la captura: duracion, perdidas, frecuencia
+void dump_Step(void); //Envia algunas lineas de "accel dump"
+uint32_t freq_Estimate(const int16_t *v, uint16_t n, uint32_t period_ns); //Frecuencia en centesimas de Hz (cruces por el promedio)
 void leds_Update(void); //Colores de la tira segun led_mode
 void led_Toggle(void); //Cambia el LED de PH1
 void oled_Draw(void); //Dibuja el cuadro del modo actual
 void command_Execute(char *line); //Interpreta una linea de la terminal
-void uart_Print(const char *text); //Envia un texto por la USART2 (bloqueante)
-void echo_Push(char c); //Guarda una tecla para el eco (la llama el callback de la UART)
-void echo_Send(void); //Envia las teclas pendientes del eco
-bool clock_Get(rtc_time_t *t); //Hora del RTC o del reloj por software; true si viene del RTC
-void soft_Get(rtc_time_t *t); //Fecha y hora del reloj por software
-void soft_Set(const rtc_time_t *t); //Pone en hora el reloj por software
+void uart_Print(const char *text); //Agrega un texto a lo que se va a enviar por DMA (no espera)
+void uart_Write(const char *data, uint16_t len); //Igual que uart_Print, con longitud
+void uart_Flush(void); //Si el DMA de TX esta libre, envia lo que esta esperando
+void rx_Start(void); //Arranca el DMA de recepcion en el bloque rx_dma_index
+void rx_Process(void); //Procesa un bloque recibido: eco, lineas y comandos
+void rx_AddByte(uint8_t c); //Agrega un byte a la linea; con Enter ejecuta el comando
+void rtc_CheckFinish(void); //Segunda lectura del comando "rtc check"
+bool clock_Get(rtc_time_t *t); //Lee el Tiny RTC; false si no responde
 void build_Time(rtc_time_t *t); //Fecha y hora de cuando se compilo main.c (__DATE__ y __TIME__)
-uint8_t days_In_Month(uint8_t month, uint8_t year); //28, 29, 30 o 31
+void fmt_Time(char *out, size_t size, const rtc_time_t *t); //"14:05:09" o "02:05:09 PM" segun el modo del chip
+void fmt_Date(char *out, size_t size, const rtc_time_t *t); //La fecha en el formato elegido con "rtc fecha"
+uint32_t time_Key(const rtc_time_t *t); //Fecha y hora en un solo numero, para comparar
 uint8_t weekday_Calc(uint8_t day, uint8_t month, uint8_t year); //1 = lunes ... 7 = domingo
 void draw_Clock(void); //Pantalla del modo hora
-void clock_Init(void); //Arranca el reloj con la hora de compilacion
+void rtc_Init(void); //Si el Tiny RTC nunca se puso en hora, le escribe la hora de compilacion
 void draw_Accel(void); //Pantalla del modo acelerometro
 void draw_Leds(void); //Pantalla del modo LED
 void draw_Trace(uint8_t axis); //Una linea de la grafica
@@ -238,7 +296,9 @@ void mco_Print(void); //Imprime la configuracion del MCO1 y la frecuencia espera
 void init_USART2(void);
 void init_I2C1(void);
 void init_I2C2(void);
+void init_I2C1_DMA(void);
 void init_SPI1(void);
+void init_MPU_INT(void);
 void init_timer3(void);
 void init_timer4(void);
 void i2c_BusRecovery(GPIO_TypeDef *port, uint16_t scl, uint16_t sda);
@@ -257,17 +317,18 @@ int main(void){
 	init_I2C1();
 	init_I2C2();
 	init_SPI1();
+	init_MPU_INT(); //PB5 = INT del MPU6050, EXTI por flanco de subida
 
 	uart_Print("\r\n=== Examen Taller V: 100 MHz + MCO1 + OLED + MPU6050 + WS2812B + RTC ===\r\n");
 	(void)oled_Init(&hi2c1); //Cada driver guarda el handle del bus y revisa si su dispositivo contesta
 	(void)mpu6050_Init(&hi2c1);
 	(void)ds1307_Init(&hi2c2); //El Tiny RTC esta en su propio bus
-	clock_Init(); //Reloj por software con la hora de compilacion; si el RTC no tiene fecha valida, tambien se la pone
+	rtc_Init(); //Solo la primera vez (RTC sin fecha valida): le pone la hora de compilacion
 	ws2812_Init(&hspi1);
 	command_Execute("info"); //Muestra que se encontro en el bus
 	uart_Print("type help\r\n> ");
 
-	HAL_UART_Receive_IT(&huart2, &rx_byte, 1); //Empieza a escuchar la terminal
+	rx_Start(); //Empieza a recibir por DMA en el bloque A
 	init_timer3();
 	init_timer4(); //Ultimo: las interrupciones empiezan con todo listo
 
@@ -286,14 +347,19 @@ int main(void){
 			if (state_entry_flag) {
 				state_entry_flag = 0;
 			}
+			uart_Flush(); //Si hay texto esperando y el DMA de TX esta libre, lo envia (no bloquea)
 			current_event = get_next_event();
 
-			if (current_event == EV_ECHO) {
-				current_state = STATE_ECHO;
+			if (current_event == EV_RX_BLOCK) {
+				current_state = STATE_RX;
 				state_entry_flag = 1;
 			}
-			else if (current_event == EV_CMD_READY) {
-				current_state = STATE_COMMAND;
+			else if (current_event == EV_CAPTURE_DONE) {
+				current_state = STATE_CAPTURE;
+				state_entry_flag = 1;
+			}
+			else if (current_event == EV_DUMP) {
+				current_state = STATE_DUMP;
 				state_entry_flag = 1;
 			}
 			else if (current_event == EV_SAMPLE_TICK) {
@@ -314,20 +380,27 @@ int main(void){
 			}
 			break;
 
-		case STATE_ECHO: //Devuelve las teclas para que se vean en la terminal
+		case STATE_RX: //El DMA entrego un bloque: eco, armado de la linea y, con Enter, el comando
 			if (state_entry_flag) {
-				echo_Send();
+				rx_Process();
 				state_entry_flag = 0;
 			}
 			current_state = STATE_IDLE;
 			state_entry_flag = 1;
 			break;
 
-		case STATE_COMMAND: //Ejecuta el comando que llego
+		case STATE_CAPTURE: //Llegaron las 512 muestras
 			if (state_entry_flag) {
-				command_Execute(cmd_buf);
-				uart_Print("> ");
-				cmd_ready = 0; //Ya se puede recibir la siguiente linea
+				capture_Report();
+				state_entry_flag = 0;
+			}
+			current_state = STATE_IDLE;
+			state_entry_flag = 1;
+			break;
+
+		case STATE_DUMP: //Unas lineas mas de "accel dump": asi el envio de 512 lineas no detiene la FSM
+			if (state_entry_flag) {
+				dump_Step();
 				state_entry_flag = 0;
 			}
 			current_state = STATE_IDLE;
@@ -393,13 +466,17 @@ int main(void){
 
 /* Funciones driver de la FSM (el COMO) */
 
-//Convierte las banderas en UN evento. Prioridad: eco > comando > muestreo > blinky > OLED
+//Convierte las banderas en UN evento. Prioridad: UART > muestreo > blinky > OLED
 Event_t get_next_event(void){
-	if (echo_head != echo_tail) { //Primero el eco: asi el salto de linea sale antes de la respuesta
-		return EV_ECHO;
+	if (rx_ready[rx_read_index] == 1) { //El DMA ya termino el bloque que le toca a la FSM
+		return EV_RX_BLOCK;
 	}
-	if (cmd_ready == 1) { //Se baja en STATE_COMMAND, despues de usar cmd_buf
-		return EV_CMD_READY;
+	if (cap_done_flag == 1) {
+		cap_done_flag = 0;
+		return EV_CAPTURE_DONE;
+	}
+	if (dump_active && ((TX_BUF_SIZE - tx_fill_len) > 200)) { //Solo si hay espacio: no se espera al DMA
+		return EV_DUMP;
 	}
 	if (sample_flag == 1) {
 		sample_flag = 0;
@@ -408,6 +485,9 @@ Event_t get_next_event(void){
 	if (blink_flag == 1) {
 		blink_flag = 0;
 		return EV_BLINK_TICK;
+	}
+	if (cap_active) { //Durante la captura el bus I2C1 es solo del DMA: no se dibuja la pantalla
+		return EV_NONE;
 	}
 	if (pages_left > 0) { //Falta mandar parte del cuadro
 		return EV_OLED_PAGE;
@@ -423,10 +503,10 @@ Event_t get_next_event(void){
 
 //Lee el MPU6050, guarda la muestra en la grafica y la manda al PC
 void sample_Process(void){
-	char line[64];
-	int len;
-
-	accel_ok = mpu6050_ReadAccel(&accel) ? 1 : 0; //6 bytes por I2C, unos 0,8 ms
+	if (cap_active) { //Durante la captura no se toca el bus I2C1
+		return;
+	}
+	accel_ok = mpu6050_ReadAccel(&accel) ? 1 : 0; //6 bytes por I2C, ~0.2 ms a 400 kHz
 	accel.x = (int16_t) (accel.x - zero_off[0]); //Se resta el cero que se fijo con el comando zero
 	accel.y = (int16_t) (accel.y - zero_off[1]);
 	accel.z = (int16_t) (accel.z - zero_off[2]);
@@ -440,11 +520,8 @@ void sample_Process(void){
 		}
 	}
 
-	/* Solo numeros separados por comas: es el formato que grafica CoolTerm en modo Chart
-	 * (View -> Chart). Las respuestas de los comandos no tienen comas, asi no dañan la grafica */
-	if ((stream_on == STREAM_ACCEL) && accel_ok) {
-		len = snprintf(line, sizeof line, "%d,%d,%d\r\n", accel.x, accel.y, accel.z); //mg
-		HAL_UART_Transmit(&huart2, (uint8_t *) line, (uint16_t) len, 100);
+	if (rtc_check_pending && ((HAL_GetTick() - rtc_check_tick) >= 1500)) { //Ya pasaron 1.5 s desde "rtc check"
+		rtc_CheckFinish();
 	}
 
 	frame_count++;
@@ -481,7 +558,9 @@ void leds_Update(void){
 		}
 	}
 	else if ((led_mode == LED_AUTO) && (mode == MODE_CLOCK)) { //Cada LED son 12 segundos del minuto
-		(void)clock_Get(&t);
+		if (!clock_Get(&t)) {
+			t.seconds = 0; //Sin RTC: solo el primer LED
+		}
 		pos = (uint8_t) (t.seconds / 12); //0 a 4
 		for (i = 0; i < pos; i++) {
 			ws2812_SetPixel(i, 0, 40, 255); //Los que ya pasaron en azul
@@ -532,50 +611,9 @@ void oled_Draw(void){
 	}
 }
 
-//Hora del Tiny RTC si contesta; si no, la del reloj por software. Devuelve true si es del RTC
+//Lee fecha y hora del Tiny RTC. Devuelve false si no responde o si lo leido no es una fecha valida
 bool clock_Get(rtc_time_t *t){
-	if (ds1307_IsPresent() && ds1307_Read(t) && (t->month >= 1) && (t->month <= 12)) {
-		return true;
-	}
-	soft_Get(t);
-	return false;
-}
-
-/* Reloj por software: a soft_base se le suman los segundos que pasaron desde soft_base_tick.
- * Si se pasa de medianoche, la fecha avanza un dia (con los dias de cada mes y los bisiestos) */
-void soft_Get(rtc_time_t *t){
-	uint32_t total; //Segundos desde las 00:00:00 del dia de soft_base
-	uint32_t days; //Dias completos que pasaron
-
-	*t = soft_base;
-	total = (uint32_t) soft_base.hours * 3600 + (uint32_t) soft_base.minutes * 60 + soft_base.seconds
-	        + (HAL_GetTick() - soft_base_tick) / 1000;
-	days = total / 86400;
-	total = total % 86400;
-	t->hours = (uint8_t) (total / 3600);
-	t->minutes = (uint8_t) ((total / 60) % 60);
-	t->seconds = (uint8_t) (total % 60);
-
-	while (days > 0) { //Avanza la fecha dia por dia
-		t->day++;
-		if (t->day > days_In_Month(t->month, t->year)) {
-			t->day = 1;
-			t->month++;
-			if (t->month > 12) {
-				t->month = 1;
-				t->year = (uint8_t) ((t->year + 1) % 100);
-			}
-		}
-		days--;
-	}
-	t->weekday = weekday_Calc(t->day, t->month, t->year);
-}
-
-//Desde ahora el reloj por software cuenta a partir de t
-void soft_Set(const rtc_time_t *t){
-	soft_base = *t;
-	soft_base.weekday = weekday_Calc(t->day, t->month, t->year);
-	soft_base_tick = HAL_GetTick();
+	return ds1307_IsPresent() && ds1307_Read(t) && (t->month >= 1) && (t->month <= 12) && (t->day >= 1);
 }
 
 //__DATE__ = "Nov 28 2026" y __TIME__ = "00:11:23": los pone el compilador al compilar main.c
@@ -599,28 +637,60 @@ void build_Time(rtc_time_t *t){
 	t->weekday = weekday_Calc(t->day, t->month, t->year);
 }
 
-//Arranca el reloj por software con la hora de compilacion. Si el RTC contesta pero no tiene una fecha valida, tambien se la escribe
-void clock_Init(void){
+/* Pone en hora el Tiny RTC con la hora de compilacion SOLO si:
+ *   - nunca se puso en hora (chip nuevo o sin pila: fecha invalida), o
+ *   - su hora es ANTERIOR a la compilacion, lo cual es imposible si estuviera bien.
+ * Si el RTC esta bien, su hora siempre es posterior a la compilacion, y no se toca: la pila la
+ * mantiene. Asi, volver a compilar y flashear lo resincroniza (con unos segundos de diferencia) */
+void rtc_Init(void){
+	rtc_time_t r;
 	rtc_time_t t;
 
+	if (!ds1307_IsPresent()) {
+		return;
+	}
 	build_Time(&t);
-	soft_Set(&t);
-	if (ds1307_IsPresent()) {
-		rtc_time_t r;
-		if (!ds1307_Read(&r) || (r.year < 26) || (r.month < 1) || (r.month > 12) || (r.day < 1)) { //Nunca se puso en hora
-			(void)ds1307_SetDate(t.day, t.month, t.year);
-			(void)ds1307_SetTime(t.hours, t.minutes, t.seconds);
-		}
+	if (!ds1307_Read(&r) || (r.month < 1) || (r.month > 12) || (r.day < 1) || (time_Key(&r) < time_Key(&t))) {
+		(void)ds1307_SetDate(t.day, t.month, t.year);
+		(void)ds1307_SetTime(t.hours, t.minutes, t.seconds);
 	}
 }
 
-uint8_t days_In_Month(uint8_t month, uint8_t year){
-	const uint8_t days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+//Fecha y hora como un solo numero que crece con el tiempo (segundos aproximados desde 2000)
+uint32_t time_Key(const rtc_time_t *t){
+	return ((((((uint32_t) t->year * 12 + t->month) * 31 + t->day) * 24 + t->hours) * 60 + t->minutes) * 60) + t->seconds;
+}
 
-	if ((month == 2) && ((year % 4) == 0)) { //Bisiesto (entre 2001 y 2099 basta con dividir por 4)
-		return 29;
+//"14:05:09" en modo 24 h, "02:05:09 PM" en modo 12 h (el modo esta guardado en el DS1307)
+void fmt_Time(char *out, size_t size, const rtc_time_t *t){
+	uint8_t h12;
+
+	if (ds1307_Is12h()) {
+		h12 = (uint8_t) (t->hours % 12);
+		if (h12 == 0) {
+			h12 = 12; //Las 0 h son las 12 AM y las 12 h son las 12 PM
+		}
+		snprintf(out, size, "%02u:%02u:%02u %s", h12, t->minutes, t->seconds, (t->hours >= 12) ? "PM" : "AM");
 	}
-	return days[(month - 1) % 12];
+	else {
+		snprintf(out, size, "%02u:%02u:%02u", t->hours, t->minutes, t->seconds);
+	}
+}
+
+//La fecha en el formato de "rtc fecha": 01/12/26, 12/01/26, 2026-12-01 o 01 DIC 26
+void fmt_Date(char *out, size_t size, const rtc_time_t *t){
+	if (date_fmt == 1) {
+		snprintf(out, size, "%02u/%02u/%02u", t->month, t->day, t->year);
+	}
+	else if (date_fmt == 2) {
+		snprintf(out, size, "20%02u-%02u-%02u", t->year, t->month, t->day);
+	}
+	else if (date_fmt == 3) {
+		snprintf(out, size, "%02u %s %02u", t->day, month_names[(t->month <= 12) ? t->month : 0], t->year);
+	}
+	else {
+		snprintf(out, size, "%02u/%02u/%02u", t->day, t->month, t->year);
+	}
 }
 
 //Metodo de Sakamoto. Devuelve 1 = lunes ... 7 = domingo
@@ -636,24 +706,35 @@ uint8_t weekday_Calc(uint8_t day, uint8_t month, uint8_t year){
 	return (w == 0) ? 7 : (uint8_t) w;
 }
 
-//Modo hora: HH:MM:SS grande; abajo la fecha (RTC) o el aviso de reloj por software
+//Modo hora: HH:MM:SS grande, el dia de la semana y la fecha, todo leido del Tiny RTC
 void draw_Clock(void){
 	rtc_time_t t;
 	char text[24];
-	bool from_rtc = clock_Get(&t);
 	int16_t x;
 
 	oled_DrawString(0, 0, "MODO HORA", 1);
-	oled_DrawString(from_rtc ? 110 : 80, 0, from_rtc ? "RTC" : "SIN RTC", 1);
+	oled_DrawString(110, 0, "RTC", 1);
 	oled_DrawHLine(0, 127, 9, 2);
 
-	snprintf(text, sizeof text, "%02u:%02u:%02u", t.hours, t.minutes, t.seconds);
-	oled_DrawString(16, 16, text, 2); //8 letras x 12 px = 96 px, centrado
+	if (!clock_Get(&t)) { //Sin RTC no se inventa una hora
+		oled_DrawString(16, 16, "--:--:--", 2);
+		oled_DrawString(4, 40, "Tiny RTC no responde", 1);
+		oled_DrawString(10, 52, "I2C2: PB10  PB9", 1);
+		return;
+	}
+
+	fmt_Time(text, sizeof text, &t);
+	text[8] = '\0'; //Solo HH:MM:SS en grande
+	oled_DrawString(4, 16, text, 2); //8 letras x 12 px = 96 px
+	if (ds1307_Is12h()) {
+		oled_DrawString(106, 23, (t.hours >= 12) ? "PM" : "AM", 1); //AM/PM pequeno al lado
+	}
 
 	x = (int16_t) ((128 - 6 * strlen(day_names[t.weekday <= 7 ? t.weekday : 0])) / 2); //Centra el nombre del dia
 	oled_DrawString(x, 37, day_names[t.weekday <= 7 ? t.weekday : 0], 1);
-	snprintf(text, sizeof text, "%02u/%02u/%02u", t.day, t.month, t.year);
-	oled_DrawString(16, 48, text, 2); //DD/MM/AA en escala 2
+	fmt_Date(text, sizeof text, &t);
+	x = (int16_t) ((128 - 12 * (int16_t) strlen(text)) / 2); //Centrada: cada letra en escala 2 ocupa 12 px
+	oled_DrawString(x, 48, text, 2);
 }
 
 //Modo acelerometro: valores arriba y grafica que se desplaza abajo
@@ -761,6 +842,139 @@ void draw_Leds(void){
 	oled_DrawString(0, 52, text, 1);
 }
 
+/* Arranca la captura: desde el siguiente pulso de INT, cada muestra se lee por DMA y se guarda.
+ * La lectura en vivo y la pantalla se pausan para que el bus I2C1 quede solo para la captura */
+void capture_Start(void){
+	cap_index = 0;
+	cap_missed = 0;
+	cap_dma_busy = 0;
+	cap_valid = 0;
+	dump_active = 0;
+	pages_left = 0; //Si se estaba enviando un cuadro a la OLED, se abandona
+	cap_start_tick = HAL_GetTick();
+	CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk; //Habilita el bloque de traza, donde esta el contador DWT
+	DWT->CYCCNT = 0; //Contador de ciclos del CPU: 1 ciclo = 10 ns a 100 MHz
+	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+	__HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_5); //Que no cuente un pulso viejo
+	cap_active = 1; //Desde aqui el callback de EXTI5 lanza lecturas
+}
+
+//Resumen de la captura: cuanto duro, cuantas muestras se perdieron y la frecuencia del eje que mas varia
+void capture_Report(void){
+	char msg[128];
+	int32_t min[3] = {32767, 32767, 32767};
+	int32_t max[3] = {-32768, -32768, -32768};
+	const int16_t *axes[3] = {cap_x, cap_y, cap_z};
+	uint16_t i;
+	uint8_t a;
+	uint8_t main_axis = 0;
+	uint32_t f;
+	uint32_t period_ns; //Periodo real de muestreo del MPU, medido con el reloj del STM32
+	uint32_t span_us; //Tiempo entre la primera y la ultima muestra
+	for (a = 0; a < 3; a++) {
+		for (i = 0; i < CAP_N; i++) {
+			if (axes[a][i] < min[a]) min[a] = axes[a][i];
+			if (axes[a][i] > max[a]) max[a] = axes[a][i];
+		}
+		if ((max[a] - min[a]) > (max[main_axis] - min[main_axis])) {
+			main_axis = a; //El eje con mas amplitud es el que vibra
+		}
+	}
+	cap_valid = 1;
+	/* El oscilador interno del MPU no da exactamente 1 kHz: se mide el periodo real con el contador
+	 * de ciclos del STM32 (DWT->CYCCNT a 100 MHz, con el HSI calibrado de fabrica: error tipico < 1 %).
+	 * Entre la primera y la ultima muestra hay 511 periodos */
+	span_us = (cap_t_last - cap_t_first) / (SystemCoreClock / 1000000U); //Ciclos a microsegundos
+	period_ns = (uint32_t) (((uint64_t) span_us * 1000U) / (CAP_N - 1U));
+	snprintf(msg, sizeof msg, "\r\nCaptura lista: %u muestras en %lu ms (perdidas: %u)\r\n",
+	         (unsigned) CAP_N, (unsigned long) (span_us / 1000U), (unsigned) cap_missed);
+	uart_Print(msg);
+	snprintf(msg, sizeof msg, "Periodo real de muestreo: %lu.%03lu ms (fs = %lu.%01lu Hz)\r\n",
+	         (unsigned long) (period_ns / 1000000U), (unsigned long) ((period_ns / 1000U) % 1000U),
+	         (unsigned long) (10000000000ULL / period_ns / 10U), (unsigned long) ((10000000000ULL / period_ns) % 10U));
+	uart_Print(msg);
+	snprintf(msg, sizeof msg, "Pico a pico: X=%ld mg  Y=%ld mg  Z=%ld mg\r\n",
+	         (long) ((max[0] - min[0]) * 1000 / MPU6050_LSB_PER_G), (long) ((max[1] - min[1]) * 1000 / MPU6050_LSB_PER_G),
+	         (long) ((max[2] - min[2]) * 1000 / MPU6050_LSB_PER_G));
+	uart_Print(msg);
+	f = freq_Estimate(axes[main_axis], CAP_N, period_ns);
+	if (f > 0) {
+		snprintf(msg, sizeof msg, "Frecuencia en %c: %lu.%02lu Hz\r\naccel dump: envia las %u muestras\r\n> ",
+		         'X' + main_axis, (unsigned long) (f / 100), (unsigned long) (f % 100), (unsigned) CAP_N);
+	}
+	else {
+		snprintf(msg, sizeof msg, "Frecuencia: no se detecto una senal periodica\r\naccel dump: envia las %u muestras\r\n> ",
+		         (unsigned) CAP_N);
+	}
+	uart_Print(msg);
+}
+
+/* Frecuencia por cruces por el promedio, con histeresis para no contar el ruido como cruces.
+ * Se mide el tiempo entre el primer y el ultimo cruce de subida: f = (cruces - 1) / tiempo,
+ * con tiempo = (muestras entre los cruces) x (periodo real de muestreo).
+ * Devuelve centesimas de Hz (4712 = 47.12 Hz) */
+uint32_t freq_Estimate(const int16_t *v, uint16_t n, uint32_t period_ns){
+	int32_t mean = 0;
+	int32_t min = 32767;
+	int32_t max = -32768;
+	int32_t hyst;
+	uint16_t i;
+	uint16_t first = 0;
+	uint16_t last = 0;
+	uint16_t crossings = 0;
+	uint8_t below = 0;
+
+	for (i = 0; i < n; i++) {
+		mean += v[i];
+		if (v[i] < min) min = v[i];
+		if (v[i] > max) max = v[i];
+	}
+	mean /= n;
+	if ((max - min) < 400) { //Menos de ~25 mg pico a pico: es solo ruido del sensor
+		return 0;
+	}
+	hyst = (max - min) / 3; //Banda de un tercio del pico a pico: el ruido no alcanza a cruzarla
+	for (i = 0; i < n; i++) {
+		if (v[i] < (mean - hyst / 2)) {
+			below = 1; //La senal bajo del todo: el siguiente cruce hacia arriba cuenta
+		}
+		else if (below && (v[i] > (mean + hyst / 2))) { //Cruce de subida
+			below = 0;
+			if (crossings == 0) {
+				first = i;
+			}
+			last = i;
+			crossings++;
+		}
+	}
+	if ((crossings < 2) || (last == first) || (period_ns == 0)) {
+		return 0;
+	}
+	//f [cHz] = (cruces - 1) x 100 / ((last - first) x periodo [s]) = (cruces - 1) x 1e11 / ((last - first) x periodo [ns])
+	return (uint32_t) (((uint64_t) (crossings - 1) * 100000000000ULL) / ((uint64_t) (last - first) * period_ns));
+}
+
+/* Envia lineas de "accel dump" mientras quepan en el buffer de TX, sin esperar al DMA.
+ * Formato "x,y,z" en mg (solo numeros y comas): CoolTerm en View > Chart las grafica.
+ * El encabezado y el final no tienen comas, asi la grafica los ignora */
+void dump_Step(void){
+	char line[32];
+	int len;
+
+	while (dump_active && ((TX_BUF_SIZE - tx_fill_len) > 32)) {
+		len = snprintf(line, sizeof line, "%ld,%ld,%ld\r\n",
+		               (long) cap_x[dump_index] * 1000 / MPU6050_LSB_PER_G - zero_off[0],
+		               (long) cap_y[dump_index] * 1000 / MPU6050_LSB_PER_G - zero_off[1],
+		               (long) cap_z[dump_index] * 1000 / MPU6050_LSB_PER_G - zero_off[2]);
+		uart_Write(line, (uint16_t) len);
+		dump_index++;
+		if (dump_index >= CAP_N) {
+			dump_active = 0;
+			uart_Print("fin del dump (512 muestras)\r\n> ");
+		}
+	}
+}
+
 //980 -> "+0.98", -1500 -> "-1.50"
 void format_G(char *out, size_t size, int16_t mg){
 	long v = mg;
@@ -782,32 +996,132 @@ void wheel_Color(uint8_t pos, uint8_t *r, uint8_t *g, uint8_t *b){
 	}
 }
 
-//Envia un texto por la USART2 y espera a que salga (timeout 100 ms)
+/* Agrega bytes a tx_fill y vuelve de una: el envio lo hace el DMA en uart_Flush().
+ * Un texto mas grande que el buffer (como el help) se copia por pedazos; si un pedazo no
+ * cabe, se espera a que el DMA termine lo anterior (maximo 200 ms) */
+void uart_Write(const char *data, uint16_t len){
+	uint16_t chunk;
+	uint32_t start;
+
+	while (len > 0) {
+		chunk = (len > TX_BUF_SIZE) ? (uint16_t) TX_BUF_SIZE : len;
+		if (chunk > (TX_BUF_SIZE - tx_fill_len)) { //No cabe en lo que queda libre
+			start = HAL_GetTick();
+			while (tx_busy && ((HAL_GetTick() - start) < 200)) { //Espera a que el DMA termine
+			}
+			uart_Flush(); //Le pasa al DMA lo que esperaba y deja tx_fill vacio
+			if (chunk > (TX_BUF_SIZE - tx_fill_len)) { //El DMA no arranco: se descarta para no quedarse aqui
+				return;
+			}
+		}
+		memcpy(&tx_fill[tx_fill_len], data, chunk);
+		tx_fill_len = (uint16_t) (tx_fill_len + chunk);
+		data += chunk;
+		len = (uint16_t) (len - chunk);
+	}
+}
+
+//Agrega un string a lo que se va a enviar
 void uart_Print(const char *text){
-	HAL_UART_Transmit(&huart2, (uint8_t *) text, (uint16_t) strlen(text), 100);
+	uart_Write(text, (uint16_t) strlen(text));
 }
 
-//La llama el callback de la UART: guarda una tecla en el buffer circular del eco
-void echo_Push(char c){
-	uint8_t next = (uint8_t) ((echo_head + 1) % sizeof echo_buf);
-
-	if (next != echo_tail) { //Si el buffer esta lleno, la tecla no se devuelve (pero si se recibe)
-		echo_buf[echo_head] = c;
-		echo_head = next;
+/* Si el DMA de TX esta libre y hay texto esperando, lo copia a tx_dma_buf y arranca el DMA.
+ * Asi la FSM puede seguir agregando texto a tx_fill mientras el DMA envia */
+void uart_Flush(void){
+	if ((tx_busy == 0) && (tx_fill_len > 0)) {
+		memcpy(tx_dma_buf, tx_fill, tx_fill_len);
+		tx_busy = 1; //Primero esto: el callback puede llegar muy rapido
+		if (HAL_UART_Transmit_DMA(&huart2, tx_dma_buf, tx_fill_len) == HAL_OK) {
+			tx_fill_len = 0;
+		}
+		else {
+			tx_busy = 0; //No arranco: se intenta en la siguiente pasada
+		}
 	}
 }
 
-//Envia de una vez todas las teclas pendientes del eco
-void echo_Send(void){
-	char out[32];
-	uint8_t n = 0;
-
-	while ((echo_tail != echo_head) && (n < sizeof out)) {
-		out[n] = echo_buf[echo_tail];
-		echo_tail = (uint8_t) ((echo_tail + 1) % sizeof echo_buf);
-		n++;
+//Arranca la recepcion por DMA en el bloque rx_dma_index: termina con la linea IDLE o al llenarse
+void rx_Start(void){
+	if (HAL_UARTEx_ReceiveToIdle_DMA(&huart2, rx_block[rx_dma_index], RX_BLOCK_SIZE) == HAL_OK) {
+		__HAL_DMA_DISABLE_IT(&hdma_usart2_rx, DMA_IT_HT); //Sin interrupcion de medio buffer
 	}
-	HAL_UART_Transmit(&huart2, (uint8_t *) out, n, 100);
+}
+
+/* Procesa el bloque que le toca a la FSM, lo devuelve al DMA y, si la recepcion estaba en
+ * pausa (los dos bloques ocupados), la vuelve a arrancar en este bloque */
+void rx_Process(void){
+	uint16_t i;
+	uint8_t restart = 0;
+
+	for (i = 0; i < rx_size[rx_read_index]; i++) {
+		rx_AddByte(rx_block[rx_read_index][i]); //Eco, linea y comando
+	}
+
+	__disable_irq(); //Que el callback no se meta mientras se cambian las banderas
+	rx_ready[rx_read_index] = 0; //El bloque vuelve a ser del DMA
+	if (rx_paused) {
+		rx_paused = 0;
+		rx_dma_index = rx_read_index;
+		restart = 1;
+	}
+	__enable_irq();
+
+	if (restart) {
+		rx_Start();
+	}
+	rx_read_index = (uint8_t) (1 - rx_read_index); //Los bloques se usan por turnos: A, B, A...
+}
+
+//Un byte de la terminal: eco, Backspace, y con Enter se ejecuta el comando (igual que la tarea 3)
+void rx_AddByte(uint8_t c){
+	if ((c == '\n') && (rx_prev == '\r')) { //El \n de un \r\n: el Enter ya se atendio
+		rx_prev = c;
+		return;
+	}
+	rx_prev = c;
+
+	if ((c == '\r') || (c == '\n')) { //Enter
+		uart_Print("\r\n");
+		if (rx_len > 0) {
+			rx_line[rx_len] = '\0'; //Ahora es un string de C
+			command_Execute(rx_line);
+		}
+		rx_len = 0;
+		uart_Print("> ");
+	}
+	else if ((c == 0x08) || (c == 0x7F)) { //Backspace
+		if (rx_len > 0) {
+			rx_len--;
+			uart_Print("\b \b"); //Borra la letra en la terminal
+		}
+	}
+	else if (rx_len < LINE_MAX) {
+		rx_line[rx_len] = (char) c;
+		rx_len++;
+		uart_Write((const char *) &c, 1); //Eco
+	}
+}
+
+//Segunda parte de "rtc check": 1.5 s despues, el RTC tiene que haber avanzado al menos 1 segundo
+void rtc_CheckFinish(void){
+	char msg[96];
+	rtc_time_t t;
+
+	rtc_check_pending = 0;
+	if (!clock_Get(&t)) {
+		uart_Print("\r\nrtc check: el Tiny RTC dejo de responder\r\n> ");
+		return;
+	}
+	if ((t.seconds != rtc_check_first.seconds) || (t.minutes != rtc_check_first.minutes)) {
+		snprintf(msg, sizeof msg, "\r\nrtc check: OK, el oscilador corre (%02u:%02u:%02u -> %02u:%02u:%02u)\r\n> ",
+		         rtc_check_first.hours, rtc_check_first.minutes, rtc_check_first.seconds, t.hours, t.minutes, t.seconds);
+	}
+	else {
+		snprintf(msg, sizeof msg, "\r\nrtc check: ERROR, la hora no avanzo (%02u:%02u:%02u): oscilador detenido\r\n> ",
+		         t.hours, t.minutes, t.seconds);
+	}
+	uart_Print(msg);
 }
 
 //Interpreta una linea de la terminal. Cada comando responde con una linea
@@ -815,7 +1129,7 @@ void command_Execute(char *line){
 	char msg[128];
 	char word[12] = "";
 	char arg[16] = "";
-	unsigned h, m, s, r, g, b;
+	unsigned h, r, g, b;
 	int n;
 	uint8_t addr;
 
@@ -831,14 +1145,16 @@ void command_Execute(char *line){
 		           "  mode clock         pantalla en modo hora\r\n"
 		           "  mode accel         pantalla en modo acelerometro\r\n"
 		           "  mode led           pantalla con el estado de la tira\r\n"
-		           "  time HH:MM:SS      pone la hora\r\n"
-		           "  date DD/MM/AA      pone la fecha\r\n"
+		           "  rtc                lee la fecha y la hora del Tiny RTC\r\n"
+		           "  rtc check          verifica que el reloj del Tiny RTC avanza\r\n"
+		           "  rtc 12h|24h        formato de la hora (se configura en el DS1307)\r\n"
+		           "  rtc fecha dmy|mdy|ymd|texto   formato de la fecha\r\n"
 		           "  accel              lee el MPU6050 una vez (en g)\r\n"
 		           "  axis x|y|z|all     eje que se grafica en la OLED\r\n"
 		           "  zero               la posicion actual queda como X=0 Y=0 Z=0\r\n"
 		           "  zero off           vuelve a las medidas reales\r\n"
-		           "  stream accel       X Y Z (mg) para la grafica de CoolTerm\r\n"
-		           "  stream off         deja de enviar datos\r\n");
+		           "  accel capture      captura 512 muestras por eje a 1 kHz (INT del MPU)\r\n"
+		           "  accel dump         envia las 512 muestras X Y Z (CoolTerm: View > Chart)\r\n");
 		uart_Print("  led red|green|blue|white|rainbow|off|auto\r\n"
 		           "  led R G B          color con numeros de 0 a 255\r\n"
 		           "  bright 0..100      brillo de la tira en %\r\n");
@@ -855,22 +1171,53 @@ void command_Execute(char *line){
 			snprintf(msg, sizeof msg, "MPU6050  (0x%02X): conectado (I2C1)\r\n", mpu6050_GetAddr());
 		}
 		else {
-			snprintf(msg, sizeof msg, "MPU6050  (0x68/0x69): no responde (I2C1: PB8 PB9)\r\n");
+			snprintf(msg, sizeof msg, "MPU6050  (0x68/0x69): no responde (I2C1: PB6 PB7)\r\n");
 		}
 		uart_Print(msg);
-		snprintf(msg, sizeof msg, "Tiny RTC (0x68): %s\r\n", ds1307_IsPresent() ? "conectado (I2C2)" : "no responde en I2C2: PB10 PB3 (se usa el reloj del micro)");
+		snprintf(msg, sizeof msg, "Tiny RTC (0x68): %s\r\n", ds1307_IsPresent() ? "conectado (I2C2)" : "no responde (I2C2: PB10 PB9)");
 		uart_Print(msg);
 		{
 			rtc_time_t t;
-			bool from_rtc = clock_Get(&t);
-			snprintf(msg, sizeof msg, "Fecha y hora: %s %02u/%02u/20%02u %02u:%02u:%02u (%s)\r\n",
-			         day_names[t.weekday <= 7 ? t.weekday : 0], t.day, t.month, t.year,
-			         t.hours, t.minutes, t.seconds, from_rtc ? "Tiny RTC" : "reloj del micro");
-			uart_Print(msg);
+			if (clock_Get(&t)) {
+				char ft[16], fd[16];
+				fmt_Time(ft, sizeof ft, &t);
+				fmt_Date(fd, sizeof fd, &t);
+				snprintf(msg, sizeof msg, "Fecha y hora: %s %s %s (modo %s - fecha %s)\r\n", day_names[t.weekday <= 7 ? t.weekday : 0],
+				         fd, ft, ds1307_Is12h() ? "12h" : "24h", date_fmt_names[date_fmt]);
+				uart_Print(msg);
+			}
 		}
-		snprintf(msg, sizeof msg, "Modo: %s   Stream: %s   Cero: %s\r\n", mode == MODE_CLOCK ? "HORA" : (mode == MODE_ACCEL ? "ACELEROMETRO" : "LED"),
-		         stream_on == STREAM_ACCEL ? "ACCEL" : "OFF", (zero_off[0] || zero_off[1] || zero_off[2]) ? "fijado" : "real");
+		snprintf(msg, sizeof msg, "Modo: %s   Captura: %s   Cero: %s\r\n", mode == MODE_CLOCK ? "HORA" : (mode == MODE_ACCEL ? "ACELEROMETRO" : "LED"),
+		         cap_valid ? "lista (512)" : "no hay", (zero_off[0] || zero_off[1] || zero_off[2]) ? "fijado" : "real");
 		uart_Print(msg);
+	}
+	else if ((strcmp(word, "accel") == 0) && (strcmp(arg, "capture") == 0)) { //Sensor 1: captura de 512 muestras a 1 kHz
+		if (!mpu6050_IsPresent()) {
+			uart_Print("error: MPU6050 no responde\r\n");
+		}
+		else if (cap_active || dump_active) {
+			uart_Print("error: ya hay una captura o un dump en curso\r\n");
+		}
+		else {
+			uart_Print("capturando 512 muestras a 1 kHz (INT del MPU6050 en PB5)...\r\n");
+			capture_Start();
+		}
+	}
+	else if ((strcmp(word, "accel") == 0) && (strcmp(arg, "dump") == 0)) { //Sensor 2: envia las 512 muestras
+		if (!cap_valid) {
+			uart_Print("error: primero accel capture\r\n");
+		}
+		else if (cap_active || dump_active) {
+			uart_Print("error: ya hay una captura o un dump en curso\r\n");
+		}
+		else {
+			uart_Print("dump: 512 muestras X Y Z en mg (CoolTerm: View > Chart)\r\n");
+			dump_index = 0;
+			dump_active = 1; //Las lineas las va enviando STATE_DUMP
+		}
+	}
+	else if ((strcmp(word, "accel") == 0) && cap_active) {
+		uart_Print("error: captura en curso\r\n");
 	}
 	else if (strcmp(word, "accel") == 0) { //Lectura unica del MPU6050, sirve para probarlo sin la OLED
 		accel_t a;
@@ -890,18 +1237,21 @@ void command_Execute(char *line){
 			uart_Print(msg);
 		}
 		else {
-			uart_Print("MPU6050 no responde en 0x68 ni en 0x69: revisa VCC - GND - SDA (PB9) - SCL (PB8)\r\n");
+			uart_Print("MPU6050 no responde en 0x68 ni en 0x69: revisa VCC - GND - SDA (PB7) - SCL (PB6)\r\n");
 		}
 	}
+	else if ((strcmp(word, "scan") == 0) && cap_active) {
+		uart_Print("error: captura en curso\r\n");
+	}
 	else if (strcmp(word, "scan") == 0) { //Pregunta en las 127 direcciones de cada bus quien contesta ACK
-		uart_Print("I2C1 (PB8 PB9, 400 kHz):");
+		uart_Print("I2C1 (PB6 PB7, 400 kHz):");
 		for (addr = 1; addr < 128; addr++) {
 			if (HAL_I2C_IsDeviceReady(&hi2c1, (uint16_t) (addr << 1), 1, 5) == HAL_OK) {
 				snprintf(msg, sizeof msg, " 0x%02X", addr);
 				uart_Print(msg);
 			}
 		}
-		uart_Print("\r\nI2C2 (PB10 PB3, 100 kHz):");
+		uart_Print("\r\nI2C2 (PB10 PB9, 100 kHz):");
 		for (addr = 1; addr < 128; addr++) {
 			if (HAL_I2C_IsDeviceReady(&hi2c2, (uint16_t) (addr << 1), 1, 5) == HAL_OK) {
 				snprintf(msg, sizeof msg, " 0x%02X", addr);
@@ -928,37 +1278,59 @@ void command_Execute(char *line){
 		snprintf(msg, sizeof msg, "ok: mode %s\r\n", mode == MODE_CLOCK ? "clock" : (mode == MODE_ACCEL ? "accel" : "led"));
 		uart_Print(msg);
 	}
-	else if ((strcmp(word, "time") == 0) && (sscanf(arg, "%u:%u:%u", &h, &m, &s) == 3) && (h < 24) && (m < 60) && (s < 60)) {
+	else if ((strcmp(word, "rtc") == 0) && (n == 1)) { //RTC 1: lee la fecha y la hora del Tiny RTC
 		rtc_time_t t;
 
-		soft_Get(&t); //Se conserva la fecha, solo cambia la hora
-		t.hours = (uint8_t) h; t.minutes = (uint8_t) m; t.seconds = (uint8_t) s;
-		soft_Set(&t);
-		if (ds1307_IsPresent() && ds1307_SetTime((uint8_t) h, (uint8_t) m, (uint8_t) s)) {
-			uart_Print("ok: hora puesta en el Tiny RTC\r\n");
+		if (clock_Get(&t)) {
+			char ft[16], fd[16];
+			fmt_Time(ft, sizeof ft, &t);
+			fmt_Date(fd, sizeof fd, &t);
+			snprintf(msg, sizeof msg, "Tiny RTC: %s %s %s\r\n", day_names[t.weekday <= 7 ? t.weekday : 0], fd, ft);
+			uart_Print(msg);
 		}
 		else {
-			uart_Print("ok: hora puesta en el reloj del micro (sin RTC)\r\n");
+			uart_Print("error: el Tiny RTC no responde (I2C2: PB10 PB9)\r\n");
 		}
 	}
-	else if ((strcmp(word, "date") == 0) && (sscanf(arg, "%u/%u/%u", &h, &m, &s) == 3)) { //date DD/MM/AA o DD/MM/AAAA
-		rtc_time_t t;
-
-		if (s >= 2000) {
-			s -= 2000;
+	else if ((strcmp(word, "rtc") == 0) && (strcmp(arg, "check") == 0)) { //RTC 2: verifica que el oscilador del DS1307 corre
+		if (!clock_Get(&rtc_check_first)) {
+			uart_Print("error: el Tiny RTC no responde (I2C2: PB10 PB9)\r\n");
 		}
-		if ((m < 1) || (m > 12) || (s > 99) || (h < 1) || (h > days_In_Month((uint8_t) m, (uint8_t) s))) {
-			uart_Print("error: fecha invalida (date DD/MM/AA)\r\n");
-			return;
+		else { //No se espera aqui: la segunda lectura la hace sample_Process() 1.5 s despues
+			rtc_check_pending = 1;
+			rtc_check_tick = HAL_GetTick();
+			uart_Print("rtc check: leyendo otra vez en 1.5 s...\r\n");
 		}
-		soft_Get(&t); //Se conserva la hora, solo cambia la fecha
-		t.day = (uint8_t) h; t.month = (uint8_t) m; t.year = (uint8_t) s;
-		soft_Set(&t);
-		if (ds1307_IsPresent() && ds1307_SetDate((uint8_t) h, (uint8_t) m, (uint8_t) s)) {
-			uart_Print("ok: fecha puesta en el Tiny RTC\r\n");
+	}
+	else if ((strcmp(word, "rtc") == 0) && ((strcmp(arg, "12h") == 0) || (strcmp(arg, "24h") == 0))) { //RTC 3: formato de la hora
+		/* Se configura en el propio DS1307: bit 6 del registro 0x02 (1 = 12 h con AM/PM, 0 = 24 h).
+		 * La hora no cambia, solo la forma en que el chip la guarda */
+		if (ds1307_IsPresent() && ds1307_SetMode12(strcmp(arg, "12h") == 0)) {
+			snprintf(msg, sizeof msg, "ok: el Tiny RTC quedo en modo %s\r\n", arg);
+			uart_Print(msg);
 		}
 		else {
-			uart_Print("ok: fecha puesta en el reloj del micro (sin RTC)\r\n");
+			uart_Print("error: el Tiny RTC no responde (I2C2: PB10 PB9)\r\n");
+		}
+	}
+	else if ((strcmp(word, "rtc") == 0) && (strcmp(arg, "fecha") == 0)) { //RTC 4: formato de la fecha
+		char f[12] = "";
+		uint8_t i;
+		uint8_t found = 0;
+
+		(void)sscanf(line, "rtc fecha %11s", f);
+		for (i = 0; i < 4; i++) {
+			if (strcmp(f, date_fmt_names[i]) == 0) {
+				date_fmt = i;
+				found = 1;
+			}
+		}
+		if (found) {
+			snprintf(msg, sizeof msg, "ok: formato de fecha = %s\r\n", date_fmt_names[date_fmt]);
+			uart_Print(msg);
+		}
+		else {
+			uart_Print("usage: rtc fecha dmy|mdy|ymd|texto\r\n");
 		}
 	}
 	else if ((strcmp(word, "axis") == 0) && (n == 2)) {
@@ -993,16 +1365,6 @@ void command_Execute(char *line){
 		graph_count = 0; //Grafica limpia desde el nuevo cero
 		snprintf(msg, sizeof msg, "ok: cero fijado (se resta X=%d Y=%d Z=%d mg)\r\n", zero_off[0], zero_off[1], zero_off[2]);
 		uart_Print(msg);
-	}
-	else if ((strcmp(word, "stream") == 0) && (n == 2)) {
-		if ((strcmp(arg, "accel") == 0) || (strcmp(arg, "on") == 0)) {
-			stream_on = STREAM_ACCEL;
-			uart_Print("ok: stream accel (X Y Z en mg) -> View > Chart en CoolTerm\r\n");
-		}
-		else {
-			stream_on = 0;
-			uart_Print("ok: stream off\r\n");
-		}
 	}
 	else if ((strcmp(word, "led") == 0) && (sscanf(line, "led %u %u %u", &r, &g, &b) == 3) && (r < 256) && (g < 256) && (b < 256)) {
 		led_mode = LED_COLOR; led_rgb[0] = (uint8_t) r; led_rgb[1] = (uint8_t) g; led_rgb[2] = (uint8_t) b;
@@ -1196,17 +1558,55 @@ void init_USART2(void){
 		Error_Handler();
 	}
 
-	HAL_NVIC_SetPriority(USART2_IRQn, 1, 0); //Recepcion por interrupcion
+	__HAL_RCC_DMA1_CLK_ENABLE(); //USART2 esta en el DMA1
+
+	/* DMA de recepcion: DMA1 stream 5 canal 4 = USART2_RX (tabla de peticiones del DMA1, RM0383) */
+	hdma_usart2_rx.Instance = DMA1_Stream5;
+	hdma_usart2_rx.Init.Channel = DMA_CHANNEL_4;
+	hdma_usart2_rx.Init.Direction = DMA_PERIPH_TO_MEMORY; //Del registro DR de la UART a memoria
+	hdma_usart2_rx.Init.PeriphInc = DMA_PINC_DISABLE; //Siempre el mismo DR
+	hdma_usart2_rx.Init.MemInc = DMA_MINC_ENABLE; //Avanza en el bloque
+	hdma_usart2_rx.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+	hdma_usart2_rx.Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+	hdma_usart2_rx.Init.Mode = DMA_NORMAL; //Se detiene al llenarse; el callback arranca el otro bloque
+	hdma_usart2_rx.Init.Priority = DMA_PRIORITY_HIGH;
+	hdma_usart2_rx.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+	if (HAL_DMA_Init(&hdma_usart2_rx) != HAL_OK) {
+		Error_Handler();
+	}
+	__HAL_LINKDMA(&huart2, hdmarx, hdma_usart2_rx); //El handle de la UART conoce su DMA de RX
+
+	/* DMA de transmision: DMA1 stream 6 canal 4 = USART2_TX */
+	hdma_usart2_tx.Instance = DMA1_Stream6;
+	hdma_usart2_tx.Init.Channel = DMA_CHANNEL_4;
+	hdma_usart2_tx.Init.Direction = DMA_MEMORY_TO_PERIPH; //De memoria al DR de la UART
+	hdma_usart2_tx.Init.PeriphInc = DMA_PINC_DISABLE;
+	hdma_usart2_tx.Init.MemInc = DMA_MINC_ENABLE;
+	hdma_usart2_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+	hdma_usart2_tx.Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+	hdma_usart2_tx.Init.Mode = DMA_NORMAL;
+	hdma_usart2_tx.Init.Priority = DMA_PRIORITY_LOW;
+	hdma_usart2_tx.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+	if (HAL_DMA_Init(&hdma_usart2_tx) != HAL_OK) {
+		Error_Handler();
+	}
+	__HAL_LINKDMA(&huart2, hdmatx, hdma_usart2_tx);
+
+	HAL_NVIC_SetPriority(DMA1_Stream5_IRQn, 2, 0);
+	HAL_NVIC_EnableIRQ(DMA1_Stream5_IRQn);
+	HAL_NVIC_SetPriority(DMA1_Stream6_IRQn, 2, 0);
+	HAL_NVIC_EnableIRQ(DMA1_Stream6_IRQn);
+	HAL_NVIC_SetPriority(USART2_IRQn, 2, 0); //La linea IDLE y los errores llegan por la interrupcion de USART2
 	HAL_NVIC_EnableIRQ(USART2_IRQn);
 }
 
-//I2C1 en PB8 (SCL) y PB9 (SDA), 400 kHz: pantalla y acelerometro
+//I2C1 en PB6 (SCL) y PB7 (SDA), AF04, 400 kHz: pantalla y acelerometro
 void init_I2C1(void){
 	GPIO_InitTypeDef gpio = {0};
 
-	i2c_BusRecovery(GPIOB, GPIO_PIN_8, GPIO_PIN_9); //Por si un esclavo quedo sosteniendo SDA despues de un reset
+	i2c_BusRecovery(GPIOB, GPIO_PIN_6, GPIO_PIN_7); //Por si un esclavo quedo sosteniendo SDA despues de un reset
 
-	gpio.Pin = GPIO_PIN_8 | GPIO_PIN_9;
+	gpio.Pin = GPIO_PIN_6 | GPIO_PIN_7; //PB6 = SCL, PB7 = SDA
 	gpio.Mode = GPIO_MODE_AF_OD; //I2C siempre es open-drain
 	gpio.Pull = GPIO_PULLUP; //Pull-up interno debil; los modulos traen las suyas
 	gpio.Speed = GPIO_SPEED_FREQ_HIGH;
@@ -1229,15 +1629,59 @@ void init_I2C1(void){
 	if (HAL_I2C_Init(&hi2c1) != HAL_OK) {
 		Error_Handler();
 	}
+	init_I2C1_DMA();
 }
 
-/* I2C2 en PB10 (SCL, AF04) y PB3 (SDA, AF09), 100 kHz: solo el Tiny RTC.
+/* DMA para leer el MPU6050 durante la captura: I2C1_RX = DMA1 stream 0 canal 1.
+ * Ademas, la lectura por DMA usa las interrupciones de eventos y errores de I2C1 para la fase
+ * de direccion (START, direccion, registro, START repetido) */
+void init_I2C1_DMA(void){
+	__HAL_RCC_DMA1_CLK_ENABLE();
+
+	hdma_i2c1_rx.Instance = DMA1_Stream0;
+	hdma_i2c1_rx.Init.Channel = DMA_CHANNEL_1;
+	hdma_i2c1_rx.Init.Direction = DMA_PERIPH_TO_MEMORY; //Del registro DR de I2C1 a cap_raw
+	hdma_i2c1_rx.Init.PeriphInc = DMA_PINC_DISABLE;
+	hdma_i2c1_rx.Init.MemInc = DMA_MINC_ENABLE;
+	hdma_i2c1_rx.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+	hdma_i2c1_rx.Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+	hdma_i2c1_rx.Init.Mode = DMA_NORMAL; //6 bytes y se detiene
+	hdma_i2c1_rx.Init.Priority = DMA_PRIORITY_VERY_HIGH; //La captura no puede esperar
+	hdma_i2c1_rx.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+	if (HAL_DMA_Init(&hdma_i2c1_rx) != HAL_OK) {
+		Error_Handler();
+	}
+	__HAL_LINKDMA(&hi2c1, hdmarx, hdma_i2c1_rx);
+
+	HAL_NVIC_SetPriority(DMA1_Stream0_IRQn, 1, 0);
+	HAL_NVIC_EnableIRQ(DMA1_Stream0_IRQn);
+	HAL_NVIC_SetPriority(I2C1_EV_IRQn, 1, 0);
+	HAL_NVIC_EnableIRQ(I2C1_EV_IRQn);
+	HAL_NVIC_SetPriority(I2C1_ER_IRQn, 1, 0);
+	HAL_NVIC_EnableIRQ(I2C1_ER_IRQn);
+}
+
+//PB5 = INT del MPU6050. EXTI5 por flanco de subida: un pulso de 50 us cada 1 ms
+void init_MPU_INT(void){
+	GPIO_InitTypeDef gpio = {0};
+
+	gpio.Pin = GPIO_PIN_5;
+	gpio.Mode = GPIO_MODE_IT_RISING; //Interrupcion en el flanco de subida
+	gpio.Pull = GPIO_PULLDOWN; //En bajo si el cable de INT no esta conectado
+	HAL_GPIO_Init(GPIOB, &gpio);
+
+	HAL_NVIC_SetPriority(EXTI9_5_IRQn, 1, 0); //EXTI5 comparte vector con EXTI6..9
+	HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
+}
+
+/* I2C2 en PB10 (SCL, AF04) y PB9 (SDA, AF09), 100 kHz: solo el Tiny RTC.
  * Va aparte porque el DS1307 no funciona por encima de 100 kHz, y asi el acelerometro
- * puede usar I2C1 a 400 kHz. PB10 y PB3 toleran 5 V (las pull-ups del modulo van a 5 V) */
+ * puede usar I2C1 a 400 kHz. El SDA de I2C2 solo puede ir en PB3 o PB9; en esta placa PB3 no
+ * esta conectado, por eso I2C1 se paso a PB6/PB7. PB10 y PB9 toleran 5 V (pull-ups del modulo a 5 V) */
 void init_I2C2(void){
 	GPIO_InitTypeDef gpio = {0};
 
-	i2c_BusRecovery(GPIOB, GPIO_PIN_10, GPIO_PIN_3);
+	i2c_BusRecovery(GPIOB, GPIO_PIN_10, GPIO_PIN_9);
 
 	gpio.Pin = GPIO_PIN_10; //SCL
 	gpio.Mode = GPIO_MODE_AF_OD;
@@ -1245,8 +1689,8 @@ void init_I2C2(void){
 	gpio.Speed = GPIO_SPEED_FREQ_HIGH;
 	gpio.Alternate = GPIO_AF4_I2C2; //PB10 = I2C2_SCL en AF04
 	HAL_GPIO_Init(GPIOB, &gpio);
-	gpio.Pin = GPIO_PIN_3; //SDA
-	gpio.Alternate = GPIO_AF9_I2C2; //PB3 = I2C2_SDA en AF09 (no en AF04)
+	gpio.Pin = GPIO_PIN_9; //SDA
+	gpio.Alternate = GPIO_AF9_I2C2; //PB9 = I2C2_SDA en AF09 (en AF04 seria I2C1_SDA)
 	HAL_GPIO_Init(GPIOB, &gpio);
 
 	__HAL_RCC_I2C2_CLK_ENABLE();
@@ -1386,42 +1830,87 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim){
 	}
 }
 
-//Llego un byte por la UART: arma la linea y con Enter se la pasa a la FSM
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart){
+/* Pulso en INT del MPU6050 (cada 1 ms): si hay captura, arranca la lectura por DMA de la muestra.
+ * Si el DMA anterior no termino, la muestra se cuenta como perdida */
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
+	if ((GPIO_Pin == GPIO_PIN_5) && cap_active) {
+		if (cap_dma_busy) {
+			cap_missed++;
+		}
+		else {
+			cap_dma_busy = 1;
+			if (!mpu6050_ReadRawDMA(cap_raw)) {
+				cap_dma_busy = 0; //No arranco (bus ocupado): se pierde esta muestra
+				cap_missed++;
+			}
+		}
+	}
+}
+
+//El DMA trajo los 6 bytes: se guardan en los arreglos (cada eje: byte alto y byte bajo)
+void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c){
+	if ((hi2c->Instance == I2C1) && cap_active) {
+		if (cap_index == 0) {
+			cap_t_first = DWT->CYCCNT; //Momento de la primera muestra
+		}
+		cap_t_last = DWT->CYCCNT; //Momento de la ultima (se sobrescribe hasta la 512)
+		cap_x[cap_index] = (int16_t) (((uint16_t) cap_raw[0] << 8) | cap_raw[1]);
+		cap_y[cap_index] = (int16_t) (((uint16_t) cap_raw[2] << 8) | cap_raw[3]);
+		cap_z[cap_index] = (int16_t) (((uint16_t) cap_raw[4] << 8) | cap_raw[5]);
+		cap_index++;
+		if (cap_index >= CAP_N) {
+			cap_active = 0; //Listas las 512: el bus I2C1 vuelve a ser de la pantalla
+			cap_done_flag = 1; //La FSM lo convierte en EV_CAPTURE_DONE
+		}
+	}
+	cap_dma_busy = 0;
+}
+
+//Error de I2C1 durante la captura: la muestra se pierde y se sigue con la siguiente
+void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c){
+	if (hi2c->Instance == I2C1) {
+		cap_dma_busy = 0;
+		cap_missed++;
+	}
+}
+
+/* El DMA de RX termino un bloque (linea IDLE o bloque lleno): se le entrega a la FSM y se sigue
+ * recibiendo en el otro bloque si esta libre; si no, la recepcion queda en pausa */
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size){
+	uint8_t filled;
+	uint8_t other;
+
+	if ((huart->Instance == USART2) && (HAL_UARTEx_GetRxEventType(huart) != HAL_UART_RXEVENT_HT)) {
+		filled = rx_dma_index;
+		other = (uint8_t) (1 - filled);
+		rx_size[filled] = Size;
+		rx_ready[filled] = 1; //Desde ahora el bloque es de la FSM (EV_RX_BLOCK)
+		if (rx_ready[other] == 0) {
+			rx_dma_index = other;
+			rx_Start();
+		}
+		else {
+			rx_paused = 1; //rx_Process() la vuelve a arrancar al liberar un bloque
+		}
+	}
+}
+
+//El DMA de TX y la UART terminaron de enviar: se puede enviar lo siguiente
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart){
 	if (huart->Instance == USART2) {
-		if ((rx_byte == '\r') || (rx_byte == '\n')) { //Fin de linea
-			if ((rx_byte == '\r') || (rx_len > 0)) { //Con \r\n solo se baja de linea una vez
-				echo_Push('\r');
-				echo_Push('\n');
-			}
-			if ((rx_len > 0) && (cmd_ready == 0)) { //Si la FSM todavia procesa la anterior, esta se pierde
-				memcpy(cmd_buf, rx_line, rx_len);
-				cmd_buf[rx_len] = '\0';
-				cmd_ready = 1;
-			}
-			rx_len = 0;
-		}
-		else if ((rx_byte == 0x08) || (rx_byte == 0x7F)) { //Backspace
-			if (rx_len > 0) {
-				rx_len--;
-				echo_Push('\b'); //Borra la letra en la terminal: atras, espacio, atras
-				echo_Push(' ');
-				echo_Push('\b');
-			}
-		}
-		else if (rx_len < LINE_MAX) {
-			rx_line[rx_len] = (char) rx_byte;
-			rx_len++;
-			echo_Push((char) rx_byte); //Eco: la tecla vuelve a la terminal
-		}
-		HAL_UART_Receive_IT(&huart2, &rx_byte, 1); //Siguiente byte
+		tx_busy = 0;
 	}
 }
 
 //Un error de UART (por ejemplo overrun) detiene la recepcion: se vuelve a arrancar
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart){
 	if (huart->Instance == USART2) {
-		HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
+		if (huart->gState == HAL_UART_STATE_READY) { //Un error de TX tambien termina el envio
+			tx_busy = 0;
+		}
+		if (rx_paused == 0) {
+			rx_Start();
+		}
 	}
 }
 

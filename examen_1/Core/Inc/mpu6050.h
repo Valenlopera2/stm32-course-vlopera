@@ -16,6 +16,7 @@
  * prueba 0x68 y despues 0x69 */
 #define MPU6050_ADDR_LOW  0x68U //AD0 en GND (o suelto: el GY-521 trae resistencia a GND)
 #define MPU6050_ADDR_HIGH 0x69U //AD0 a 3.3 V
+#define MPU6050_LSB_PER_G 16384 //cuentas por g en la escala de +-2 g
 
 //Aceleracion en los tres ejes, en mili-g (1000 = 1 g)
 typedef struct
@@ -25,9 +26,10 @@ typedef struct
 	int16_t z; //eje Z en mg
 } accel_t;
 
-bool mpu6050_Init(I2C_HandleTypeDef *hi2c);             //lo despierta y lo configura en +-2 g, false si no responde
+bool mpu6050_Init(I2C_HandleTypeDef *hi2c);             //lo despierta y lo configura: +-2 g, 1 kHz, INT de dato listo
 bool mpu6050_IsPresent(void);        //true si mpu6050_Init() lo encontro
 uint8_t mpu6050_GetAddr(void);       //direccion en la que contesto (0x68 o 0x69)
-bool mpu6050_ReadAccel(accel_t *a);  //lee los tres ejes y los pasa a mg
+bool mpu6050_ReadAccel(accel_t *a);  //lee los tres ejes y los pasa a mg (bloqueante)
+bool mpu6050_ReadRawDMA(uint8_t *raw6); //arranca la lectura de XH XL YH YL ZH ZL por DMA (no espera)
 
 #endif /* _MPU6050_H_ */

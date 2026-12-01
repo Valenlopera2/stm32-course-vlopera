@@ -6,7 +6,8 @@
  *   reg   bit7  bits 6..4        bits 3..0
  *   0x00  CH    decenas seg      unidades seg   CH = 1: oscilador detenido
  *   0x01  0     decenas min      unidades min
- *   0x02  0     12/24 + dec hora unidades hora  bit6 = 0: modo 24 h
+ *   0x02  0     12/24 + dec hora unidades hora  bit6 = 0: modo 24 h, bit6 = 1: modo 12 h
+ *                                                (en 12 h: bit5 = 1 PM, bits 4..0 = hora 1..12 en BCD)
  *   0x03  dia de la semana 1..7
  *   0x04  dia del mes 1..31
  *   0x05  mes 1..12
@@ -27,10 +28,13 @@
 #define DS1307_CH_BIT      0x80U //bit 7 de los segundos: Clock Halt
 
 static bool rtc_present = false; //true si contesto en ds1307_Init
+static bool rtc_mode12 = false;  //true si el chip esta en modo 12 h (bit 6 del registro 0x02)
 
 static uint8_t ds1307_ToBcd(uint8_t value);   //Prototipo: binario a BCD
 static uint8_t ds1307_FromBcd(uint8_t value); //Prototipo: BCD a binario
 static uint8_t ds1307_Weekday(uint8_t day, uint8_t month, uint8_t year); //Prototipo: dia de la semana
+static uint8_t ds1307_HoursToReg(uint8_t hours24, bool mode12); //Prototipo: hora 0..23 al formato del registro 0x02
+static uint8_t ds1307_RegToHours(uint8_t reg);                  //Prototipo: registro 0x02 a hora 0..23
 
 
 static I2C_HandleTypeDef *dev_i2c = NULL; //el bus I2C que se configuro en main.c
@@ -50,8 +54,9 @@ static bool dev_Write(uint8_t reg, const uint8_t *data, uint16_t len)
 //Revisa que el DS1307 conteste y arranca el oscilador si estaba detenido
 bool ds1307_Init(I2C_HandleTypeDef *hi2c)
 {
-	dev_i2c = hi2c; //Se guarda el handle del bus
 	uint8_t reg[3]; //segundos, minutos y horas
+
+	dev_i2c = hi2c; //Se guarda el handle del bus
 
 	rtc_present = dev_Read(DS1307_REG_SECONDS, reg, 3U); //Contesta?
 	if (!rtc_present) //No contesto?
@@ -63,11 +68,7 @@ bool ds1307_Init(I2C_HandleTypeDef *hi2c)
 		reg[0] &= (uint8_t)~DS1307_CH_BIT;                            //CH = 0, conservando los segundos
 		(void)dev_Write(DS1307_REG_SECONDS, reg, 1U); //Arranca el reloj
 	}
-	if ((reg[2] & 0x40U) != 0U) //Estaba en modo 12 h?
-	{
-		reg[2] = 0x00U;                                              //Se pasa a 24 h (la hora queda en 00, hay que ponerla)
-		(void)dev_Write(DS1307_REG_HOURS, &reg[2], 1U); //Escribe las horas
-	}
+	rtc_mode12 = (reg[2] & 0x40U) != 0U; //Se respeta el modo en que este el chip (lo cambia "rtc 12h|24h")
 	return true; //Listo
 }
 
@@ -88,7 +89,8 @@ bool ds1307_Read(rtc_time_t *t)
 	}
 	t->seconds = ds1307_FromBcd(reg[0] & 0x7FU); //Sin el bit CH
 	t->minutes = ds1307_FromBcd(reg[1] & 0x7FU); //Minutos
-	t->hours   = ds1307_FromBcd(reg[2] & 0x3FU); //Modo 24 h: bits 5..0
+	t->hours   = ds1307_RegToHours(reg[2]);      //En 12 o 24 h, siempre se entrega 0..23
+	rtc_mode12 = (reg[2] & 0x40U) != 0U;         //Modo actual del chip
 	t->weekday = reg[3] & 0x07U;                 //1 a 7, no es BCD de dos digitos
 	t->day     = ds1307_FromBcd(reg[4] & 0x3FU); //Dia del mes
 	t->month   = ds1307_FromBcd(reg[5] & 0x1FU); //Mes
@@ -96,7 +98,7 @@ bool ds1307_Read(rtc_time_t *t)
 	return true; //Todo bien
 }
 
-//Cambia la hora (24 h). Al escribir los segundos con CH = 0 el reloj sigue corriendo
+//Cambia la hora (se da en 24 h y se guarda en el modo del chip). Con CH = 0 el reloj sigue corriendo
 bool ds1307_SetTime(uint8_t hours, uint8_t minutes, uint8_t seconds)
 {
 	uint8_t reg[3]; //segundos, minutos y horas en BCD
@@ -107,7 +109,7 @@ bool ds1307_SetTime(uint8_t hours, uint8_t minutes, uint8_t seconds)
 	}
 	reg[0] = ds1307_ToBcd(seconds); //CH queda en 0
 	reg[1] = ds1307_ToBcd(minutes); //Minutos
-	reg[2] = ds1307_ToBcd(hours);   //bit 6 en 0 = modo 24 h
+	reg[2] = ds1307_HoursToReg(hours, rtc_mode12); //En el modo (12 o 24 h) en que este el chip
 	return dev_Write(DS1307_REG_SECONDS, reg, 3U); //Escribe 0x00, 0x01 y 0x02 seguidos
 }
 
@@ -125,6 +127,63 @@ bool ds1307_SetDate(uint8_t day, uint8_t month, uint8_t year)
 	reg[2] = ds1307_ToBcd(month);              //Mes
 	reg[3] = ds1307_ToBcd(year);               //Ano
 	return dev_Write(DS1307_REG_WEEKDAY, reg, 4U); //Escribe 0x03 a 0x06 seguidos
+}
+
+/* Cambia el chip a 12 h o a 24 h sin cambiar la hora: lee el registro de horas, lo pasa a 0..23
+ * y lo vuelve a escribir en el otro formato. Solo toca el registro 0x02, el reloj no se detiene */
+bool ds1307_SetMode12(bool mode12)
+{
+	uint8_t reg; //registro de horas
+
+	if (!dev_Read(DS1307_REG_HOURS, &reg, 1U))
+	{
+		return false; //No contesto
+	}
+	reg = ds1307_HoursToReg(ds1307_RegToHours(reg), mode12); //Misma hora, otro formato
+	if (!dev_Write(DS1307_REG_HOURS, &reg, 1U))
+	{
+		return false;
+	}
+	rtc_mode12 = mode12;
+	return true;
+}
+
+//true si el chip esta en modo 12 h
+bool ds1307_Is12h(void)
+{
+	return rtc_mode12;
+}
+
+/* Hora 0..23 al formato del registro 0x02:
+ *   24 h: BCD de 0..23 con el bit 6 en 0
+ *   12 h: bit 6 en 1, bit 5 = PM, BCD de 1..12 (las 0 h son las 12 AM y las 12 h son las 12 PM) */
+static uint8_t ds1307_HoursToReg(uint8_t hours24, bool mode12)
+{
+	uint8_t h12;
+
+	if (!mode12)
+	{
+		return ds1307_ToBcd(hours24);
+	}
+	h12 = (uint8_t)(hours24 % 12U);
+	if (h12 == 0U)
+	{
+		h12 = 12U;
+	}
+	return (uint8_t)(0x40U | ((hours24 >= 12U) ? 0x20U : 0x00U) | ds1307_ToBcd(h12));
+}
+
+//Registro 0x02 (en 12 o 24 h) a hora 0..23
+static uint8_t ds1307_RegToHours(uint8_t reg)
+{
+	uint8_t h12;
+
+	if ((reg & 0x40U) == 0U) //Modo 24 h
+	{
+		return ds1307_FromBcd(reg & 0x3FU);
+	}
+	h12 = ds1307_FromBcd(reg & 0x1FU); //1..12
+	return (uint8_t)((h12 % 12U) + (((reg & 0x20U) != 0U) ? 12U : 0U)); //12 AM -> 0, 12 PM -> 12
 }
 
 //Binario a BCD: 59 -> 0x59

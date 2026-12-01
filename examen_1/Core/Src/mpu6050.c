@@ -18,6 +18,8 @@
 #define MPU_REG_SMPLRT_DIV   0x19U //divisor de la frecuencia de muestreo
 #define MPU_REG_CONFIG       0x1AU //filtro pasa bajos digital (DLPF)
 #define MPU_REG_ACCEL_CONFIG 0x1CU //escala del acelerometro
+#define MPU_REG_INT_PIN_CFG  0x37U //configuracion del pin INT
+#define MPU_REG_INT_ENABLE   0x38U //que eventos generan interrupcion
 #define MPU_REG_ACCEL_XOUT_H 0x3BU //primer registro de los datos
 #define MPU_REG_PWR_MGMT_1   0x6BU //manejo de energia, arranca en modo sleep
 #define MPU_REG_WHO_AM_I     0x75U //identificacion, siempre vale 0x68
@@ -65,10 +67,17 @@ bool mpu6050_Init(I2C_HandleTypeDef *hi2c)
 	 * muchos modulos baratos traen clones (0x70, 0x72, 0x98) que tienen los
 	 * mismos registros del acelerometro */
 	(void)who; //El valor se puede mirar con el depurador (esperado: MPU_WHO_AM_I_VALUE)
+	/* Muestreo a 1 kHz con interrupcion "dato listo" en el pin INT:
+	 *   Sample rate = 1 kHz / (1 + SMPLRT_DIV) = 1 kHz / 1 = 1 kHz (con el DLPF encendido la base es 1 kHz)
+	 *   DLPF = 1: el acelerometro deja pasar hasta 184 Hz, suficiente para senales de 10 a 100 Hz
+	 *   INT_PIN_CFG = 0x00: INT activo en alto, push-pull, pulso de 50 us en cada muestra
+	 *   INT_ENABLE = 0x01: DATA_RDY_EN, un pulso en INT cada vez que hay una muestra nueva (cada 1 ms) */
 	mpu_present = mpu6050_WriteByte(MPU_REG_PWR_MGMT_1, 0x01U)   && //Sale de sleep, reloj = PLL del giroscopio X (mas estable)
-	              mpu6050_WriteByte(MPU_REG_CONFIG, 0x03U)       && //DLPF de 44 Hz: quita el ruido de alta frecuencia
-	              mpu6050_WriteByte(MPU_REG_SMPLRT_DIV, 0x09U)   && //1 kHz / (1 + 9) = 100 muestras por segundo
-	              mpu6050_WriteByte(MPU_REG_ACCEL_CONFIG, 0x00U);   //AFS_SEL = 0: escala de +-2 g
+	              mpu6050_WriteByte(MPU_REG_CONFIG, 0x01U)       && //DLPF de 184 Hz
+	              mpu6050_WriteByte(MPU_REG_SMPLRT_DIV, 0x00U)   && //1 kHz / (1 + 0) = 1000 muestras por segundo
+	              mpu6050_WriteByte(MPU_REG_ACCEL_CONFIG, 0x00U) && //AFS_SEL = 0: escala de +-2 g (16384 cuentas = 1 g)
+	              mpu6050_WriteByte(MPU_REG_INT_PIN_CFG, 0x00U)  && //INT: alto activo, push-pull, pulso de 50 us
+	              mpu6050_WriteByte(MPU_REG_INT_ENABLE, 0x01U);     //Interrupcion de dato listo
 	return mpu_present; //true si todo salio bien
 }
 
@@ -101,6 +110,14 @@ bool mpu6050_ReadAccel(accel_t *a)
 	counts = (int16_t)(((uint16_t)raw[4] << 8) | raw[5]);           //Eje Z
 	a->z = (int16_t)(((int32_t)counts * 1000) / MPU_LSB_PER_G);    //Cuentas a mg
 	return true; //Todo bien
+}
+
+/* Arranca la lectura de los 6 bytes de aceleracion (0x3B a 0x40) por DMA y vuelve de una.
+ * Al terminar, la HAL llama a HAL_I2C_MemRxCpltCallback (en main.c) */
+bool mpu6050_ReadRawDMA(uint8_t *raw6)
+{
+	return HAL_I2C_Mem_Read_DMA(dev_i2c, (uint16_t) (mpu_addr << 1), MPU_REG_ACCEL_XOUT_H, I2C_MEMADD_SIZE_8BIT,
+	                            raw6, 6U) == HAL_OK;
 }
 
 //Escribe un solo registro del MPU6050
