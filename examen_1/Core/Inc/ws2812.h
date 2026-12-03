@@ -11,7 +11,7 @@
 #include <stdint.h>  //para los tipos con tamano fijo, como uint8_t
 #include "stm32f4xx_hal.h" //para SPI_HandleTypeDef
 
-#define WS2812_LED_COUNT 5U //cantidad de LEDs de la tira
+#define WS2812_LED_COUNT 4U //cantidad de LEDs de la tira (se quito uno: quedan 4)
 
 void ws2812_Init(SPI_HandleTypeDef *hspi);                           //guarda el SPI (ya configurado en main.c) y apaga la tira
 void ws2812_SetPixel(uint16_t index, uint8_t r, uint8_t g, uint8_t b); //color de un LED (se ve despues de ws2812_Show)

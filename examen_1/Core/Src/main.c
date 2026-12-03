@@ -3,7 +3,7 @@
  * @file           : main.c
  * @author         : Valentina Lopera Urrego
  * @brief          : Examen de Taller V. Procesador a 100 MHz, MCO1 configurable,
- *                   OLED 0.96" (I2C), MPU6050 (I2C), tira WS2812B de 5 LEDs
+ *                   OLED 0.96" (I2C), MPU6050 (I2C), tira WS2812B de 4 LEDs
  *                   (SPI + DMA) y reloj (Tiny RTC si esta, si no un reloj por software).
  *                   Librerias HAL, organizado como una Maquina de Estados Finitos
  *                   (FSM) igual que el Taller Joystick ADC UART.
@@ -48,14 +48,15 @@
  *
  * - TIM3 interrumpe cada 50 ms: lectura "en vivo" del MPU6050 para la pantalla y la tira.
  *
- * - Captura a 1 kHz (comando accel capture): el MPU6050 genera un pulso en INT cada 1 ms
+ * - Captura a 1 kHz (comando capturar): el MPU6050 genera un pulso en INT cada 1 ms
  *   (SMPLRT_DIV = 0, DLPF de 184 Hz). Ese pulso entra por PB5 (EXTI5) y en su callback se
  *   arranca la lectura de los 6 bytes por I2C con DMA (~0.2 ms a 400 kHz). Cuando el DMA
  *   termina, HAL_I2C_MemRxCpltCallback guarda la muestra en cap_x, cap_y, cap_z (int16_t,
  *   512 datos cada uno, en cuentas del sensor: 16384 = 1 g). 512 muestras = 512 ms.
  *   Mientras dura la captura, la pantalla y la lectura en vivo no usan el bus I2C1.
  *   Al terminar se calcula la frecuencia de la senal (cruces por el promedio) y
- *   accel dump manda las 512 muestras "x,y,z" en mg para verlas en CoolTerm (View > Chart).
+ *   graficar manda las 512 muestras "x,y,z" en m/s2 para verlas en CoolTerm (View > Chart).
+ *   Todo lo que se muestra va en m/s2 (SI): 1 g = 9.80665 m/s2. Por dentro se trabaja en mg.
  *
  * - OLED: cada 2 muestras (100 ms) se dibuja un cuadro en un framebuffer de
  *   1024 bytes y se manda una pagina (128 bytes, ~12 ms a 100 kHz) por cada
@@ -69,7 +70,7 @@
  *   uart_Flush() lo pasa a tx_dma_buf y el DMA1 stream 6 lo envia mientras la CPU sigue.
  *
  * - SPI1 a 6.25 MHz (100 MHz / 16, 160 ns por bit): cada bit del WS2812B son 8 bits
- *   de SPI (un byte, 1.28 us): 0 -> 11100000 (alto 480 ns), 1 -> 11111000 (alto 800 ns).
+ *   de SPI (un byte, 1.28 us): 0 -> 11000000 (alto 320 ns), 1 -> 11111000 (alto 800 ns).
  *   Se envia por DMA2 stream 3 canal 3.
  *
  *
@@ -95,9 +96,11 @@
  *   STATE_ERROR       (cualquiera)        STATE_IDLE         recuperacion
  *
  * Comandos (CoolTerm 115200 8N1; el eco lo hace la placa, "Local Echo" apagado):
- *   help | info | scan | mco | mco hsi|lse|pll | mco div 1..5 | accel | mode clock|accel|led
- *   rtc | rtc check | rtc 12h|24h | rtc fecha dmy|mdy|ymd|texto | accel | accel capture | accel dump | axis x|y|z|all | zero [off]
- *   led auto|off|rainbow|red|green|blue|white|R G B | bright 0..100
+ *   ayuda | info | buscar | pantalla hora|acel|tira
+ *   mco | mco fuente hsi|lse|pll | mco divisor 1..5
+ *   hora | hora probar | hora 12|24 | fecha dma|mda|amd|texto
+ *   acel | capturar | graficar | eje x|y|z|todos | cero | cero quitar
+ *   tira eje x|y|z | tira segundos | tira rojo|verde|azul|blanco|arcoiris|apagar | brillo 0..100
  ******************************************************************************
  */
 
@@ -131,7 +134,7 @@ typedef enum {
 	STATE_IDLE, //Reposo: espera un evento sin hacer nada mas (no bloquea)
 	STATE_RX, //Procesa un bloque recibido por DMA: eco, armado de lineas y comandos
 	STATE_CAPTURE, //Termino la captura de 512 muestras: frecuencia y resumen
-	STATE_DUMP, //Envia unas lineas mas de "accel dump" (sin bloquear)
+	STATE_DUMP, //Envia unas lineas mas de "graficar" (sin bloquear)
 	STATE_SAMPLE, //Lee el MPU6050 en vivo para la pantalla y la tira (cada 50 ms)
 	STATE_LEDS, //Calcula los colores y manda la tira por DMA
 	STATE_BLINK, //Cambia el LED de PH1
@@ -146,7 +149,7 @@ typedef enum {
 	EV_NONE, //No ha ocurrido nada
 	EV_RX_BLOCK, //El DMA de la UART entrego un bloque de bytes
 	EV_CAPTURE_DONE, //Llegaron las 512 muestras de la captura a 1 kHz
-	EV_DUMP, //Hay lineas de "accel dump" por enviar y espacio en el buffer de TX
+	EV_DUMP, //Hay lineas de "graficar" por enviar y espacio en el buffer de TX
 	EV_SAMPLE_TICK, //Vencio el periodo de muestreo (50 ms)
 	EV_BLINK_TICK, //Vencio el periodo del blinky (250 ms)
 	EV_OLED_PAGE, //Quedan paginas del cuadro por mandar
@@ -157,13 +160,14 @@ typedef enum {
 typedef enum {
 	MODE_CLOCK, //Hora (Tiny RTC o reloj por software)
 	MODE_ACCEL, //Grafica del acelerometro
-	MODE_LED //Estado de la tira: los 5 LEDs, su color, el modo y el brillo
+	MODE_LED //Estado de la tira: los 4 LEDs, su color, el modo y el brillo
 } Mode_t;
 
 //Que hace la tira
 typedef enum {
-	LED_AUTO, //Depende del modo: segundos en modo hora, burbuja en modo acelerometro
-	LED_COLOR, //Un color fijo para los 5 LEDs
+	LED_AXIS, //Sigue solo el eje elegido con "tira eje x|y|z"
+	LED_SECONDS, //Cuenta los segundos del Tiny RTC
+	LED_COLOR, //Un color fijo para los 4 LEDs
 	LED_RAINBOW, //Arcoiris que se mueve
 	LED_OFF //Apagada
 } LedMode_t;
@@ -198,11 +202,11 @@ volatile uint8_t cap_done_flag = 0; //1 cuando llegaron las 512 (lo convierte la
 volatile uint8_t cap_dma_busy = 0; //1 mientras el DMA lee una muestra
 volatile uint16_t cap_missed = 0; //Pulsos de INT que llegaron con el DMA ocupado (muestras perdidas)
 uint8_t cap_raw[6]; //XH XL YH YL ZH ZL que deja el DMA
-uint8_t cap_valid = 0; //1 si hay una captura completa para "accel dump"
+uint8_t cap_valid = 0; //1 si hay una captura completa para "graficar"
 uint32_t cap_start_tick = 0; //Para medir cuanto duro la captura
 volatile uint32_t cap_t_first = 0; //Ciclos del CPU (DWT->CYCCNT) cuando llego la primera muestra
 volatile uint32_t cap_t_last = 0; //Ciclos del CPU cuando llego la ultima muestra
-uint16_t dump_index = 0; //Siguiente linea de "accel dump"
+uint16_t dump_index = 0; //Siguiente linea de "graficar"
 uint8_t dump_active = 0; //1 mientras se envian las 512 lineas
 
 //Recepcion de la UART por DMA (ping-pong)
@@ -222,7 +226,7 @@ uint16_t tx_fill_len = 0; //Cuanto texto hay en tx_fill
 uint8_t tx_dma_buf[TX_BUF_SIZE]; //El DMA lee de aqui mientras envia
 volatile uint8_t tx_busy = 0; //1 mientras el DMA esta enviando
 
-//Comando "rtc check": se lee el RTC, y 1.5 s despues se vuelve a leer para ver si avanzo
+//Comando "hora probar": se lee el RTC, y 1.5 s despues se vuelve a leer para ver si avanzo
 uint8_t rtc_check_pending = 0;
 uint32_t rtc_check_tick = 0;
 rtc_time_t rtc_check_first;
@@ -233,10 +237,11 @@ uint8_t graph_axis = 3; //0 = X, 1 = Y, 2 = Z, 3 = los tres
 uint32_t mco_source = RCC_MCO1SOURCE_PLLCLK; //Fuente actual del MCO1
 uint32_t mco_div = RCC_MCODIV_5; //Preescaler actual del MCO1
 const uint32_t mco_div_table[5] = {RCC_MCODIV_1, RCC_MCODIV_2, RCC_MCODIV_3, RCC_MCODIV_4, RCC_MCODIV_5}; //Preescaler 1..5
-int16_t zero_off[3] = {0, 0, 0}; //Lo que se le resta a X, Y, Z (mg) despues del comando zero
-LedMode_t led_mode = LED_AUTO; //Que hace la tira
+int16_t zero_off[3] = {0, 0, 0}; //Lo que se le resta a X, Y, Z (mg) despues del comando cero
+LedMode_t led_mode = LED_OFF; //Que hace la tira: al arrancar esta apagada hasta que se de un comando
+uint8_t led_axis = 0; //Eje de LED_AXIS: 0 = X, 1 = Y, 2 = Z
 uint8_t led_rgb[3] = {255, 255, 255}; //Color de LED_COLOR
-int16_t bright_pct = 30; //Brillo de la tira en % (comando bright)
+int16_t bright_pct = 30; //Brillo de la tira en % (comando brillo)
 accel_t accel = {0, 0, 0}; //Ultima muestra del MPU6050 en mg
 uint8_t accel_ok = 0; //1 si la ultima lectura salio bien
 uint8_t date_fmt = 0; //Formato de la fecha: 0 DD/MM/AA, 1 MM/DD/AA, 2 AAAA-MM-DD, 3 DD MES AA (rtc fecha)
@@ -251,7 +256,7 @@ uint8_t graph_count = 0; //Cuantas hay (maximo 128)
 
 const char *day_names[8] = {"?", "Lunes", "Martes", "Miercoles", "Jueves", "Viernes", "Sabado", "Domingo"};
 const char *month_names[13] = {"???", "ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"};
-const char *date_fmt_names[4] = {"dmy", "mdy", "ymd", "texto"};
+const char *date_fmt_names[4] = {"dma", "mda", "amd", "texto"}; //dia/mes/anio, mes/dia/anio, anio-mes-dia, con el nombre del mes
 
 //Cabecera de funciones
 
@@ -260,9 +265,11 @@ Event_t get_next_event(void); //Lee y limpia las banderas y las convierte en UN 
 void sample_Process(void); //MPU6050 en vivo y grafica de la pantalla
 void capture_Start(void); //Arranca la captura de 512 muestras a 1 kHz
 void capture_Report(void); //Resumen de la captura: duracion, perdidas, frecuencia
-void dump_Step(void); //Envia algunas lineas de "accel dump"
+void dump_Step(void); //Envia algunas lineas de "graficar"
 uint32_t freq_Estimate(const int16_t *v, uint16_t n, uint32_t period_ns); //Frecuencia en centesimas de Hz (cruces por el promedio)
 void leds_Update(void); //Colores de la tira segun led_mode
+void leds_Bubble(int32_t value, uint8_t axis); //Un LED que se mueve con la inclinacion de un eje
+const char *led_ModeName(void); //Nombre del modo de la tira para info y la OLED
 void led_Toggle(void); //Cambia el LED de PH1
 void oled_Draw(void); //Dibuja el cuadro del modo actual
 void command_Execute(char *line); //Interpreta una linea de la terminal
@@ -272,11 +279,11 @@ void uart_Flush(void); //Si el DMA de TX esta libre, envia lo que esta esperando
 void rx_Start(void); //Arranca el DMA de recepcion en el bloque rx_dma_index
 void rx_Process(void); //Procesa un bloque recibido: eco, lineas y comandos
 void rx_AddByte(uint8_t c); //Agrega un byte a la linea; con Enter ejecuta el comando
-void rtc_CheckFinish(void); //Segunda lectura del comando "rtc check"
+void rtc_CheckFinish(void); //Segunda lectura del comando "hora probar"
 bool clock_Get(rtc_time_t *t); //Lee el Tiny RTC; false si no responde
 void build_Time(rtc_time_t *t); //Fecha y hora de cuando se compilo main.c (__DATE__ y __TIME__)
 void fmt_Time(char *out, size_t size, const rtc_time_t *t); //"14:05:09" o "02:05:09 PM" segun el modo del chip
-void fmt_Date(char *out, size_t size, const rtc_time_t *t); //La fecha en el formato elegido con "rtc fecha"
+void fmt_Date(char *out, size_t size, const rtc_time_t *t); //La fecha en el formato elegido con "fecha"
 uint32_t time_Key(const rtc_time_t *t); //Fecha y hora en un solo numero, para comparar
 uint8_t weekday_Calc(uint8_t day, uint8_t month, uint8_t year); //1 = lunes ... 7 = domingo
 void draw_Clock(void); //Pantalla del modo hora
@@ -284,7 +291,7 @@ void rtc_Init(void); //Si el Tiny RTC nunca se puso en hora, le escribe la hora 
 void draw_Accel(void); //Pantalla del modo acelerometro
 void draw_Leds(void); //Pantalla del modo LED
 void draw_Trace(uint8_t axis); //Una linea de la grafica
-void format_G(char *out, size_t size, int16_t mg); //mg a texto "+0.98"
+void format_MS2(char *out, size_t size, int32_t mg, uint8_t decimals); //mg a texto en m/s2: 1000 -> "+9.81"
 void wheel_Color(uint8_t pos, uint8_t *r, uint8_t *g, uint8_t *b); //Color del arcoiris
 
 //Inicializacion del hardware
@@ -326,7 +333,7 @@ int main(void){
 	rtc_Init(); //Solo la primera vez (RTC sin fecha valida): le pone la hora de compilacion
 	ws2812_Init(&hspi1);
 	command_Execute("info"); //Muestra que se encontro en el bus
-	uart_Print("type help\r\n> ");
+	uart_Print("escribe ayuda para ver los comandos\r\n> ");
 
 	rx_Start(); //Empieza a recibir por DMA en el bloque A
 	init_timer3();
@@ -398,7 +405,7 @@ int main(void){
 			state_entry_flag = 1;
 			break;
 
-		case STATE_DUMP: //Unas lineas mas de "accel dump": asi el envio de 512 lineas no detiene la FSM
+		case STATE_DUMP: //Unas lineas mas de "graficar": asi el envio de 512 lineas no detiene la FSM
 			if (state_entry_flag) {
 				dump_Step();
 				state_entry_flag = 0;
@@ -507,7 +514,7 @@ void sample_Process(void){
 		return;
 	}
 	accel_ok = mpu6050_ReadAccel(&accel) ? 1 : 0; //6 bytes por I2C, ~0.2 ms a 400 kHz
-	accel.x = (int16_t) (accel.x - zero_off[0]); //Se resta el cero que se fijo con el comando zero
+	accel.x = (int16_t) (accel.x - zero_off[0]); //Se resta el cero que se fijo con el comando cero
 	accel.y = (int16_t) (accel.y - zero_off[1]);
 	accel.z = (int16_t) (accel.z - zero_off[2]);
 	if (accel_ok && (mode == MODE_ACCEL)) {
@@ -520,7 +527,7 @@ void sample_Process(void){
 		}
 	}
 
-	if (rtc_check_pending && ((HAL_GetTick() - rtc_check_tick) >= 1500)) { //Ya pasaron 1.5 s desde "rtc check"
+	if (rtc_check_pending && ((HAL_GetTick() - rtc_check_tick) >= 1500)) { //Ya pasaron 1.5 s desde "hora probar"
 		rtc_CheckFinish();
 	}
 
@@ -539,57 +546,81 @@ void leds_Update(void){
 	uint8_t i;
 	uint8_t pos;
 	uint8_t r, g, b;
-	int32_t tilt;
 	uint32_t level;
 
-	level = ((uint32_t) bright_pct * LED_MAX_LEVEL) / 100; //Brillo del comando bright
+	level = ((uint32_t) bright_pct * LED_MAX_LEVEL) / 100; //Brillo del comando brillo
 	ws2812_SetBrightness((uint8_t) level);
 	ws2812_Clear();
 
-	if (led_mode == LED_COLOR) { //Los 5 del mismo color
+	if (led_mode == LED_COLOR) { //Todos del mismo color
 		for (i = 0; i < WS2812_LED_COUNT; i++) {
 			ws2812_SetPixel(i, led_rgb[0], led_rgb[1], led_rgb[2]);
 		}
 	}
-	else if (led_mode == LED_RAINBOW) { //Cada LED corrido 51 posiciones (256 / 5) en la rueda de colores
+	else if (led_mode == LED_RAINBOW) { //Cada LED corrido 256 / 4 = 64 posiciones en la rueda de colores
 		for (i = 0; i < WS2812_LED_COUNT; i++) {
-			wheel_Color((uint8_t) ((HAL_GetTick() / 8) + (i * 51)), &r, &g, &b);
+			wheel_Color((uint8_t) ((HAL_GetTick() / 8) + (i * (256U / WS2812_LED_COUNT))), &r, &g, &b);
 			ws2812_SetPixel(i, r, g, b);
 		}
 	}
-	else if ((led_mode == LED_AUTO) && (mode == MODE_CLOCK)) { //Cada LED son 12 segundos del minuto
+	else if (led_mode == LED_SECONDS) { //Cada LED son 60 / 4 = 15 segundos del minuto
 		if (!clock_Get(&t)) {
 			t.seconds = 0; //Sin RTC: solo el primer LED
 		}
-		pos = (uint8_t) (t.seconds / 12); //0 a 4
+		pos = (uint8_t) (t.seconds / (60U / WS2812_LED_COUNT)); //0 a 3
 		for (i = 0; i < pos; i++) {
 			ws2812_SetPixel(i, 0, 40, 255); //Los que ya pasaron en azul
 		}
 		ws2812_SetPixel(pos, 255, 255, 255); //El actual en blanco
 	}
-	else if (led_mode == LED_AUTO) { //Modo acelerometro: burbuja con la inclinacion en X
-		if (accel_ok) {
-			tilt = accel.x;
-			if (tilt > 1000) {
-				tilt = 1000;
-			}
-			if (tilt < -1000) {
-				tilt = -1000;
-			}
-			pos = (uint8_t) (((tilt + 1000) * (WS2812_LED_COUNT - 1) + 1000) / 2000); //-1 g -> LED 0, +1 g -> LED 4
-			if (abs(accel.x) < 150) {
-				ws2812_SetPixel(pos, 0, 255, 0); //A nivel: verde
-			}
-			else {
-				ws2812_SetPixel(pos, 255, 80, 0); //Inclinado: naranja
-			}
+	else if (led_mode == LED_AXIS) { //La tira sigue la inclinacion del eje elegido
+		if (!accel_ok) {
+			ws2812_SetPixel(0, 255, 0, 0); //Sin MPU: el primer LED en rojo
 		}
 		else {
-			ws2812_SetPixel(0, 255, 0, 0); //Sin MPU: un LED rojo
+			int32_t v[3];
+			v[0] = accel.x; v[1] = accel.y; v[2] = accel.z;
+			leds_Bubble(v[led_axis], led_axis);
 		}
 	}
 	//LED_OFF: se queda todo en 0
 	(void)ws2812_Show(); //Si el envio anterior no termino, sale en la siguiente muestra
+}
+
+/* Burbuja de inclinacion: un LED encendido que se mueve con la aceleracion de un eje.
+ *   -1 g (-9.8 m/s2) -> primer LED ... +1 g (+9.8 m/s2) -> ultimo LED
+ *   Cerca de 0 (menos de 0.15 g) se encienden los dos LEDs del centro: "a nivel".
+ * El color dice que eje es: X rojo, Y verde, Z azul */
+void leds_Bubble(int32_t value, uint8_t axis){
+	const uint8_t axis_rgb[3][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}}; //X rojo, Y verde, Z azul
+	uint8_t pos;
+
+	if (value > 1000) {
+		value = 1000;
+	}
+	if (value < -1000) {
+		value = -1000;
+	}
+	if (labs(value) < 150) { //A nivel: los dos del centro
+		ws2812_SetPixel((uint16_t) (WS2812_LED_COUNT / 2 - 1), axis_rgb[axis][0], axis_rgb[axis][1], axis_rgb[axis][2]);
+		ws2812_SetPixel((uint16_t) (WS2812_LED_COUNT / 2), axis_rgb[axis][0], axis_rgb[axis][1], axis_rgb[axis][2]);
+		return;
+	}
+	pos = (uint8_t) (((value + 1000) * (int32_t) (WS2812_LED_COUNT - 1) + 1000) / 2000); //-1000..1000 mg -> 0..3
+	ws2812_SetPixel(pos, axis_rgb[axis][0], axis_rgb[axis][1], axis_rgb[axis][2]);
+}
+
+//Nombre del modo de la tira, para info y para la pantalla tira
+const char *led_ModeName(void){
+	static const char *axis_names[3] = {"EJE X", "EJE Y", "EJE Z"};
+
+	switch (led_mode) {
+		case LED_AXIS:    return axis_names[led_axis];
+		case LED_SECONDS: return "SEGUNDOS";
+		case LED_COLOR:   return "COLOR";
+		case LED_RAINBOW: return "ARCOIRIS";
+		default:          return "APAGADA";
+	}
 }
 
 //Cambia el estado del LED de PH1
@@ -677,7 +708,7 @@ void fmt_Time(char *out, size_t size, const rtc_time_t *t){
 	}
 }
 
-//La fecha en el formato de "rtc fecha": 01/12/26, 12/01/26, 2026-12-01 o 01 DIC 26
+//La fecha en el formato de "fecha": 01/12/26, 12/01/26, 2026-12-01 o 01 DIC 26
 void fmt_Date(char *out, size_t size, const rtc_time_t *t){
 	if (date_fmt == 1) {
 		snprintf(out, size, "%02u/%02u/%02u", t->month, t->day, t->year);
@@ -739,8 +770,8 @@ void draw_Clock(void){
 
 //Modo acelerometro: valores arriba y grafica que se desplaza abajo
 void draw_Accel(void){
-	char text[32];
-	char gx[8], gy[8], gz[8];
+	char text[40];
+	char gx[10], gy[10], gz[10];
 	uint8_t axis;
 
 	if (!accel_ok) {
@@ -749,24 +780,34 @@ void draw_Accel(void){
 		oled_DrawString(4, 36, "AD0 a 3.3V -> 0x69", 1);
 		return;
 	}
-	format_G(gx, sizeof gx, accel.x);
-	format_G(gy, sizeof gy, accel.y);
-	format_G(gz, sizeof gz, accel.z);
-	if (graph_axis == 3) {
-		snprintf(text, sizeof text, "X%s Y%s Z%s", gx, gy, gz); //20 letras = 120 px
+	if (graph_axis == 3) { //Los 3 ejes con un decimal para que quepan: "X+9.8 Y-0.1 Z+9.8"
+		format_MS2(gx, sizeof gx, accel.x, 1);
+		format_MS2(gy, sizeof gy, accel.y, 1);
+		format_MS2(gz, sizeof gz, accel.z, 1);
+		snprintf(text, sizeof text, "X%s Y%s Z%s", gx, gy, gz); //Maximo 20 letras = 120 px
 	}
 	else {
-		snprintf(text, sizeof text, "EJE %c  %s g", 'X' + graph_axis, graph_axis == 0 ? gx : (graph_axis == 1 ? gy : gz));
+		format_MS2(gx, sizeof gx, graph_axis == 0 ? accel.x : (graph_axis == 1 ? accel.y : accel.z), 2);
+		snprintf(text, sizeof text, "EJE %c %s m/s2", 'X' + graph_axis, gx);
 	}
 	oled_DrawString(0, 0, text, 1);
 
 	oled_DrawHLine(0, 127, GRAPH_CENTER, 4); //0 g punteado
-	oled_DrawHLine(0, 3, GRAPH_CENTER - GRAPH_HALF / 2, 1); //Marca de +1 g
-	oled_DrawHLine(0, 3, GRAPH_CENTER + GRAPH_HALF / 2, 1); //Marca de -1 g
+	oled_DrawHLine(0, 3, GRAPH_CENTER - GRAPH_HALF / 2, 1); //Marca de +1 g (+9.8 m/s2)
+	oled_DrawHLine(0, 3, GRAPH_CENTER + GRAPH_HALF / 2, 1); //Marca de -1 g (-9.8 m/s2)
 	for (axis = 0; axis < 3; axis++) {
 		if ((graph_axis == 3) || (graph_axis == axis)) {
 			draw_Trace(axis);
 		}
+	}
+	if (graph_axis == 3) { //Con los 3 ejes arriba no cabe la unidad: va abajo a la izquierda, sobre un fondo borrado
+		int16_t x, y;
+		for (x = 5; x < 31; x++) {
+			for (y = GRAPH_BOTTOM - 8; y <= GRAPH_BOTTOM; y++) {
+				oled_SetPixel(x, y, false);
+			}
+		}
+		oled_DrawString(6, GRAPH_BOTTOM - 7, "m/s2", 1);
 	}
 }
 
@@ -801,13 +842,12 @@ void draw_Trace(uint8_t axis){
 /* Modo LED:
  *   MODO LED            30%
  *   -----------------------
- *   [##] [  ] [##] [##] [  ]     5 cuadros: lleno = encendido, vacio = apagado
- *    R    -    G    B    -       color de cada LED
+ *     [##] [  ] [##] [##]      4 cuadros: lleno = encendido, vacio = apagado
+ *      R    -    G    B        color de cada LED
  *   Modo: COLOR
  */
 void draw_Leds(void){
-	const char *mode_names[4] = {"AUTO", "COLOR", "ARCOIRIS", "APAGADA"}; //Mismo orden que LedMode_t
-	const char color_names[8] = {'-', 'B', 'G', 'C', 'R', 'M', 'Y', 'W'}; //Indice = 4*R + 2*G + B
+	const char color_names[8] = {'-', 'A', 'V', 'C', 'R', 'M', 'Y', 'B'}; //Indice = 4*R + 2*G + B: azul, verde, cian, rojo, magenta, amarillo, blanco
 	char text[24];
 	uint8_t i;
 	uint8_t r, g, b;
@@ -815,7 +855,7 @@ void draw_Leds(void){
 	int16_t x0;
 	int16_t x;
 
-	oled_DrawString(0, 0, "MODO LED", 1);
+	oled_DrawString(0, 0, "TIRA LED", 1);
 	snprintf(text, sizeof text, "%3d%%", bright_pct);
 	oled_DrawString(104, 0, text, 1);
 	oled_DrawHLine(0, 127, 9, 2);
@@ -823,7 +863,7 @@ void draw_Leds(void){
 	for (i = 0; i < WS2812_LED_COUNT; i++) {
 		ws2812_GetPixel(i, &r, &g, &b);
 		code = (uint8_t) (((r > 60) ? 4 : 0) + ((g > 60) ? 2 : 0) + ((b > 60) ? 1 : 0)); //Que canales estan prendidos
-		x0 = (int16_t) (6 + i * 24); //5 cuadros de 20 px con 4 px de separacion: 6 + 116 + 6 = 128
+		x0 = (int16_t) ((128 - (WS2812_LED_COUNT * 24 - 4)) / 2 + i * 24); //Cuadros de 20 px con 4 px de separacion, centrados
 		if ((code != 0) && (bright_pct > 0)) { //Encendido: cuadro lleno
 			for (x = x0; x < x0 + 20; x++) {
 				oled_DrawVLine(x, 14, 33);
@@ -838,7 +878,7 @@ void draw_Leds(void){
 		oled_DrawChar((int16_t) (x0 + 8), 37, color_names[code], 1); //Letra del color debajo
 	}
 
-	snprintf(text, sizeof text, "Modo: %s", mode_names[led_mode]);
+	snprintf(text, sizeof text, "Modo: %s", led_ModeName());
 	oled_DrawString(0, 52, text, 1);
 }
 
@@ -893,17 +933,21 @@ void capture_Report(void){
 	         (unsigned long) (period_ns / 1000000U), (unsigned long) ((period_ns / 1000U) % 1000U),
 	         (unsigned long) (10000000000ULL / period_ns / 10U), (unsigned long) ((10000000000ULL / period_ns) % 10U));
 	uart_Print(msg);
-	snprintf(msg, sizeof msg, "Pico a pico: X=%ld mg  Y=%ld mg  Z=%ld mg\r\n",
-	         (long) ((max[0] - min[0]) * 1000 / MPU6050_LSB_PER_G), (long) ((max[1] - min[1]) * 1000 / MPU6050_LSB_PER_G),
-	         (long) ((max[2] - min[2]) * 1000 / MPU6050_LSB_PER_G));
+	{
+		char px[10], py[10], pz[10];
+		format_MS2(px, sizeof px, (int32_t) ((max[0] - min[0]) * 1000 / MPU6050_LSB_PER_G), 2);
+		format_MS2(py, sizeof py, (int32_t) ((max[1] - min[1]) * 1000 / MPU6050_LSB_PER_G), 2);
+		format_MS2(pz, sizeof pz, (int32_t) ((max[2] - min[2]) * 1000 / MPU6050_LSB_PER_G), 2);
+		snprintf(msg, sizeof msg, "Pico a pico: X=%s  Y=%s  Z=%s m/s2\r\n", px + 1, py + 1, pz + 1); //Sin el signo +
+	}
 	uart_Print(msg);
 	f = freq_Estimate(axes[main_axis], CAP_N, period_ns);
 	if (f > 0) {
-		snprintf(msg, sizeof msg, "Frecuencia en %c: %lu.%02lu Hz\r\naccel dump: envia las %u muestras\r\n> ",
+		snprintf(msg, sizeof msg, "Frecuencia en %c: %lu.%02lu Hz\r\ngraficar: envia las %u muestras a CoolTerm\r\n> ",
 		         'X' + main_axis, (unsigned long) (f / 100), (unsigned long) (f % 100), (unsigned) CAP_N);
 	}
 	else {
-		snprintf(msg, sizeof msg, "Frecuencia: no se detecto una senal periodica\r\naccel dump: envia las %u muestras\r\n> ",
+		snprintf(msg, sizeof msg, "Frecuencia: no se detecto una senal periodica\r\ngraficar: envia las %u muestras a CoolTerm\r\n> ",
 		         (unsigned) CAP_N);
 	}
 	uart_Print(msg);
@@ -930,7 +974,7 @@ uint32_t freq_Estimate(const int16_t *v, uint16_t n, uint32_t period_ns){
 		if (v[i] > max) max = v[i];
 	}
 	mean /= n;
-	if ((max - min) < 400) { //Menos de ~25 mg pico a pico: es solo ruido del sensor
+	if ((max - min) < 400) { //Menos de ~25 mg (0.24 m/s2) pico a pico: es solo ruido del sensor
 		return 0;
 	}
 	hyst = (max - min) / 3; //Banda de un tercio del pico a pico: el ruido no alcanza a cruzarla
@@ -954,31 +998,43 @@ uint32_t freq_Estimate(const int16_t *v, uint16_t n, uint32_t period_ns){
 	return (uint32_t) (((uint64_t) (crossings - 1) * 100000000000ULL) / ((uint64_t) (last - first) * period_ns));
 }
 
-/* Envia lineas de "accel dump" mientras quepan en el buffer de TX, sin esperar al DMA.
- * Formato "x,y,z" en mg (solo numeros y comas): CoolTerm en View > Chart las grafica.
+/* Envia lineas de "graficar" mientras quepan en el buffer de TX, sin esperar al DMA.
+ * Formato "x,y,z" en m/s2 con 2 decimales (solo numeros, puntos y comas): CoolTerm en View > Chart las grafica.
  * El encabezado y el final no tienen comas, asi la grafica los ignora */
 void dump_Step(void){
-	char line[32];
+	char line[40];
+	char vx[10], vy[10], vz[10];
 	int len;
 
-	while (dump_active && ((TX_BUF_SIZE - tx_fill_len) > 32)) {
-		len = snprintf(line, sizeof line, "%ld,%ld,%ld\r\n",
-		               (long) cap_x[dump_index] * 1000 / MPU6050_LSB_PER_G - zero_off[0],
-		               (long) cap_y[dump_index] * 1000 / MPU6050_LSB_PER_G - zero_off[1],
-		               (long) cap_z[dump_index] * 1000 / MPU6050_LSB_PER_G - zero_off[2]);
+	while (dump_active && ((TX_BUF_SIZE - tx_fill_len) > 40)) {
+		format_MS2(vx, sizeof vx, (int32_t) cap_x[dump_index] * 1000 / MPU6050_LSB_PER_G - zero_off[0], 2);
+		format_MS2(vy, sizeof vy, (int32_t) cap_y[dump_index] * 1000 / MPU6050_LSB_PER_G - zero_off[1], 2);
+		format_MS2(vz, sizeof vz, (int32_t) cap_z[dump_index] * 1000 / MPU6050_LSB_PER_G - zero_off[2], 2);
+		len = snprintf(line, sizeof line, "%s,%s,%s\r\n",
+		               (vx[0] == '+') ? vx + 1 : vx, (vy[0] == '+') ? vy + 1 : vy, (vz[0] == '+') ? vz + 1 : vz); //Sin "+": solo numeros para la grafica
 		uart_Write(line, (uint16_t) len);
 		dump_index++;
 		if (dump_index >= CAP_N) {
 			dump_active = 0;
-			uart_Print("fin del dump (512 muestras)\r\n> ");
+			uart_Print("fin de graficar (512 muestras)\r\n> ");
 		}
 	}
 }
 
-//980 -> "+0.98", -1500 -> "-1.50"
-void format_G(char *out, size_t size, int16_t mg){
-	long v = mg;
-	snprintf(out, size, "%c%ld.%02ld", v < 0 ? '-' : '+', labs(v) / 1000, (labs(v) % 1000) / 10);
+/* mg a m/s2 (SI): a = mg * 9.80665 / 1000. Se calcula en enteros:
+ * centesimas de m/s2 = mg * 980665 / 1000000 (redondeado).
+ * 1000 -> "+9.81" (2 decimales) o "+9.8" (1 decimal), -500 -> "-4.90" */
+void format_MS2(char *out, size_t size, int32_t mg, uint8_t decimals){
+	int64_t cent = ((int64_t) (mg < 0 ? -mg : mg) * 980665 + 500000) / 1000000; //|a| en centesimas de m/s2
+	char sign = (mg < 0) ? '-' : '+';
+
+	if (decimals == 1) {
+		cent = (cent + 5) / 10; //Decimas de m/s2
+		snprintf(out, size, "%c%ld.%01ld", sign, (long) (cent / 10), (long) (cent % 10));
+	}
+	else {
+		snprintf(out, size, "%c%ld.%02ld", sign, (long) (cent / 100), (long) (cent % 100));
+	}
 }
 
 //Rueda de colores: 0..84 rojo->verde, 85..169 verde->azul, 170..255 azul->rojo
@@ -997,7 +1053,7 @@ void wheel_Color(uint8_t pos, uint8_t *r, uint8_t *g, uint8_t *b){
 }
 
 /* Agrega bytes a tx_fill y vuelve de una: el envio lo hace el DMA en uart_Flush().
- * Un texto mas grande que el buffer (como el help) se copia por pedazos; si un pedazo no
+ * Un texto mas grande que el buffer (como la ayuda) se copia por pedazos; si un pedazo no
  * cabe, se espera a que el DMA termine lo anterior (maximo 200 ms) */
 void uart_Write(const char *data, uint16_t len){
 	uint16_t chunk;
@@ -1103,22 +1159,22 @@ void rx_AddByte(uint8_t c){
 	}
 }
 
-//Segunda parte de "rtc check": 1.5 s despues, el RTC tiene que haber avanzado al menos 1 segundo
+//Segunda parte de "hora probar": 1.5 s despues, el RTC tiene que haber avanzado al menos 1 segundo
 void rtc_CheckFinish(void){
 	char msg[96];
 	rtc_time_t t;
 
 	rtc_check_pending = 0;
 	if (!clock_Get(&t)) {
-		uart_Print("\r\nrtc check: el Tiny RTC dejo de responder\r\n> ");
+		uart_Print("\r\nhora probar: el Tiny RTC dejo de responder\r\n> ");
 		return;
 	}
 	if ((t.seconds != rtc_check_first.seconds) || (t.minutes != rtc_check_first.minutes)) {
-		snprintf(msg, sizeof msg, "\r\nrtc check: OK, el oscilador corre (%02u:%02u:%02u -> %02u:%02u:%02u)\r\n> ",
+		snprintf(msg, sizeof msg, "\r\nhora probar: OK, el oscilador corre (%02u:%02u:%02u -> %02u:%02u:%02u)\r\n> ",
 		         rtc_check_first.hours, rtc_check_first.minutes, rtc_check_first.seconds, t.hours, t.minutes, t.seconds);
 	}
 	else {
-		snprintf(msg, sizeof msg, "\r\nrtc check: ERROR, la hora no avanzo (%02u:%02u:%02u): oscilador detenido\r\n> ",
+		snprintf(msg, sizeof msg, "\r\nhora probar: ERROR, la hora no avanzo (%02u:%02u:%02u): oscilador detenido\r\n> ",
 		         t.hours, t.minutes, t.seconds);
 	}
 	uart_Print(msg);
@@ -1129,35 +1185,42 @@ void command_Execute(char *line){
 	char msg[128];
 	char word[12] = "";
 	char arg[16] = "";
-	unsigned h, r, g, b;
+	char arg2[12] = "";
+	unsigned h;
 	int n;
 	uint8_t addr;
 
-	n = sscanf(line, "%11s %15s", word, arg); //Primera palabra y primer argumento
+	n = sscanf(line, "%11s %15s %11s", word, arg, arg2); //Comando y hasta dos argumentos
 
-	if (strcmp(word, "help") == 0) {
+	if (strcmp(word, "ayuda") == 0) {
 		uart_Print("Comandos:\r\n"
-		           "  info               estado de los relojes y de los modulos\r\n"
-		           "  mco                muestra la fuente y el preescaler del MCO1 (PA8)\r\n"
-		           "  mco hsi|lse|pll    cambia la senal que sale por el MCO1\r\n"
-		           "  mco div 1..5       cambia el preescaler del MCO1\r\n"
-		           "  scan               direcciones que contestan en I2C1 y en I2C2\r\n"
-		           "  mode clock         pantalla en modo hora\r\n"
-		           "  mode accel         pantalla en modo acelerometro\r\n"
-		           "  mode led           pantalla con el estado de la tira\r\n"
-		           "  rtc                lee la fecha y la hora del Tiny RTC\r\n"
-		           "  rtc check          verifica que el reloj del Tiny RTC avanza\r\n"
-		           "  rtc 12h|24h        formato de la hora (se configura en el DS1307)\r\n"
-		           "  rtc fecha dmy|mdy|ymd|texto   formato de la fecha\r\n"
-		           "  accel              lee el MPU6050 una vez (en g)\r\n"
-		           "  axis x|y|z|all     eje que se grafica en la OLED\r\n"
-		           "  zero               la posicion actual queda como X=0 Y=0 Z=0\r\n"
-		           "  zero off           vuelve a las medidas reales\r\n"
-		           "  accel capture      captura 512 muestras por eje a 1 kHz (INT del MPU)\r\n"
-		           "  accel dump         envia las 512 muestras X Y Z (CoolTerm: View > Chart)\r\n");
-		uart_Print("  led red|green|blue|white|rainbow|off|auto\r\n"
-		           "  led R G B          color con numeros de 0 a 255\r\n"
-		           "  bright 0..100      brillo de la tira en %\r\n");
+		           " General\r\n"
+		           "  info                 estado de los relojes y de los modulos\r\n"
+		           "  buscar               direcciones que contestan en I2C1 y en I2C2\r\n"
+		           "  pantalla hora        OLED con la hora y la fecha\r\n"
+		           "  pantalla acel        OLED con la grafica del acelerometro\r\n"
+		           "  pantalla tira        OLED con el estado de la tira\r\n"
+		           " Reloj de salida MCO1 (PA8)\r\n"
+		           "  mco                  fuente y divisor actuales\r\n"
+		           "  mco fuente hsi|lse|pll   senal que sale por PA8\r\n"
+		           "  mco divisor 1..5     divide la senal de PA8\r\n"
+		           " Tiny RTC (DS1307)\r\n"
+		           "  hora                 lee la fecha y la hora\r\n"
+		           "  hora probar          verifica que el reloj avanza\r\n"
+		           "  hora 12|24           formato de 12 h (AM/PM) o 24 h\r\n"
+		           "  fecha dma|mda|amd|texto   formato de la fecha\r\n");
+		uart_Print(" Acelerometro (MPU6050, en m/s2)\r\n"
+		           "  acel                 lee X Y Z una vez\r\n"
+		           "  capturar             512 muestras por eje a 1 kHz\r\n"
+		           "  graficar             envia la captura (CoolTerm: View > Chart)\r\n"
+		           "  eje x|y|z|todos      eje que se grafica en la OLED\r\n"
+		           "  cero                 la posicion actual queda como 0\r\n"
+		           "  cero quitar          vuelve a las medidas reales\r\n"
+		           " Tira LED\r\n"
+		           "  tira eje x|y|z       un LED se mueve al inclinar ese eje (X rojo, Y verde, Z azul)\r\n"
+		           "  tira segundos        cuenta los segundos del Tiny RTC\r\n"
+		           "  tira rojo|verde|azul|blanco|arcoiris|apagar\r\n"
+		           "  brillo 0..100        brillo de la tira en %\r\n");
 	}
 	else if (strcmp(word, "info") == 0) { //Una linea por cada cosa, como la salida del taller del joystick
 		snprintf(msg, sizeof msg, "SYSCLK: %lu MHz (PLL desde HSI)   APB1: %lu MHz   APB2: %lu MHz\r\n",
@@ -1182,68 +1245,66 @@ void command_Execute(char *line){
 				char ft[16], fd[16];
 				fmt_Time(ft, sizeof ft, &t);
 				fmt_Date(fd, sizeof fd, &t);
-				snprintf(msg, sizeof msg, "Fecha y hora: %s %s %s (modo %s - fecha %s)\r\n", day_names[t.weekday <= 7 ? t.weekday : 0],
-				         fd, ft, ds1307_Is12h() ? "12h" : "24h", date_fmt_names[date_fmt]);
+				snprintf(msg, sizeof msg, "Fecha y hora: %s %s %s (hora %s - fecha %s)\r\n", day_names[t.weekday <= 7 ? t.weekday : 0],
+				         fd, ft, ds1307_Is12h() ? "12" : "24", date_fmt_names[date_fmt]);
 				uart_Print(msg);
 			}
 		}
-		snprintf(msg, sizeof msg, "Modo: %s   Captura: %s   Cero: %s\r\n", mode == MODE_CLOCK ? "HORA" : (mode == MODE_ACCEL ? "ACELEROMETRO" : "LED"),
+		snprintf(msg, sizeof msg, "Pantalla: %s   Tira: %s   Captura: %s   Cero: %s\r\n",
+		         mode == MODE_CLOCK ? "hora" : (mode == MODE_ACCEL ? "acel" : "tira"), led_ModeName(),
 		         cap_valid ? "lista (512)" : "no hay", (zero_off[0] || zero_off[1] || zero_off[2]) ? "fijado" : "real");
 		uart_Print(msg);
 	}
-	else if ((strcmp(word, "accel") == 0) && (strcmp(arg, "capture") == 0)) { //Sensor 1: captura de 512 muestras a 1 kHz
+	else if (strcmp(word, "capturar") == 0) { //Sensor 1: captura de 512 muestras a 1 kHz
 		if (!mpu6050_IsPresent()) {
 			uart_Print("error: MPU6050 no responde\r\n");
 		}
 		else if (cap_active || dump_active) {
-			uart_Print("error: ya hay una captura o un dump en curso\r\n");
+			uart_Print("error: ya hay una captura o un envio en curso\r\n");
 		}
 		else {
 			uart_Print("capturando 512 muestras a 1 kHz (INT del MPU6050 en PB5)...\r\n");
 			capture_Start();
 		}
 	}
-	else if ((strcmp(word, "accel") == 0) && (strcmp(arg, "dump") == 0)) { //Sensor 2: envia las 512 muestras
+	else if (strcmp(word, "graficar") == 0) { //Sensor 2: envia las 512 muestras para la grafica de CoolTerm
 		if (!cap_valid) {
-			uart_Print("error: primero accel capture\r\n");
+			uart_Print("error: primero usa capturar\r\n");
 		}
 		else if (cap_active || dump_active) {
-			uart_Print("error: ya hay una captura o un dump en curso\r\n");
+			uart_Print("error: ya hay una captura o un envio en curso\r\n");
 		}
 		else {
-			uart_Print("dump: 512 muestras X Y Z en mg (CoolTerm: View > Chart)\r\n");
+			uart_Print("graficar: 512 muestras X Y Z en m/s2 (CoolTerm: View > Chart)\r\n");
 			dump_index = 0;
 			dump_active = 1; //Las lineas las va enviando STATE_DUMP
 		}
 	}
-	else if ((strcmp(word, "accel") == 0) && cap_active) {
-		uart_Print("error: captura en curso\r\n");
+	else if (cap_active && ((strcmp(word, "acel") == 0) || (strcmp(word, "cero") == 0) || (strcmp(word, "buscar") == 0))) {
+		uart_Print("error: captura en curso\r\n"); //Estos usan el bus I2C1, que esta ocupado con la captura
 	}
-	else if (strcmp(word, "accel") == 0) { //Lectura unica del MPU6050, sirve para probarlo sin la OLED
+	else if (strcmp(word, "acel") == 0) { //Lectura unica del MPU6050, sirve para probarlo sin la OLED
 		accel_t a;
-		char gx[8], gy[8], gz[8];
+		char gx[10], gy[10], gz[10];
 
 		if (!mpu6050_IsPresent()) { //Si se conecto despues del reset, se intenta otra vez
 			(void)mpu6050_Init(&hi2c1);
 		}
 		if (mpu6050_ReadAccel(&a)) {
-			a.x = (int16_t) (a.x - zero_off[0]); //Con el cero del comando zero
+			a.x = (int16_t) (a.x - zero_off[0]); //Con el cero del comando cero
 			a.y = (int16_t) (a.y - zero_off[1]);
 			a.z = (int16_t) (a.z - zero_off[2]);
-			format_G(gx, sizeof gx, a.x);
-			format_G(gy, sizeof gy, a.y);
-			format_G(gz, sizeof gz, a.z);
-			snprintf(msg, sizeof msg, "X=%s g  Y=%s g  Z=%s g\r\n", gx, gy, gz);
+			format_MS2(gx, sizeof gx, a.x, 2);
+			format_MS2(gy, sizeof gy, a.y, 2);
+			format_MS2(gz, sizeof gz, a.z, 2);
+			snprintf(msg, sizeof msg, "X=%s  Y=%s  Z=%s m/s2\r\n", gx, gy, gz);
 			uart_Print(msg);
 		}
 		else {
 			uart_Print("MPU6050 no responde en 0x68 ni en 0x69: revisa VCC - GND - SDA (PB7) - SCL (PB6)\r\n");
 		}
 	}
-	else if ((strcmp(word, "scan") == 0) && cap_active) {
-		uart_Print("error: captura en curso\r\n");
-	}
-	else if (strcmp(word, "scan") == 0) { //Pregunta en las 127 direcciones de cada bus quien contesta ACK
+	else if (strcmp(word, "buscar") == 0) { //Pregunta en las 127 direcciones de cada bus quien contesta ACK
 		uart_Print("I2C1 (PB6 PB7, 400 kHz):");
 		for (addr = 1; addr < 128; addr++) {
 			if (HAL_I2C_IsDeviceReady(&hi2c1, (uint16_t) (addr << 1), 1, 5) == HAL_OK) {
@@ -1260,25 +1321,25 @@ void command_Execute(char *line){
 		}
 		uart_Print("\r\n");
 	}
-	else if ((strcmp(word, "mode") == 0) && (n == 2)) {
-		if (strcmp(arg, "clock") == 0) {
+	else if (strcmp(word, "pantalla") == 0) {
+		if (strcmp(arg, "hora") == 0) {
 			mode = MODE_CLOCK;
 		}
-		else if (strcmp(arg, "accel") == 0) {
+		else if (strcmp(arg, "acel") == 0) {
 			mode = MODE_ACCEL;
 			graph_count = 0; //Grafica limpia
 		}
-		else if (strcmp(arg, "led") == 0) {
+		else if (strcmp(arg, "tira") == 0) {
 			mode = MODE_LED;
 		}
 		else {
-			uart_Print("usage: mode clock|accel|led\r\n");
+			uart_Print("uso: pantalla hora|acel|tira\r\n");
 			return;
 		}
-		snprintf(msg, sizeof msg, "ok: mode %s\r\n", mode == MODE_CLOCK ? "clock" : (mode == MODE_ACCEL ? "accel" : "led"));
+		snprintf(msg, sizeof msg, "ok: pantalla %s\r\n", arg);
 		uart_Print(msg);
 	}
-	else if ((strcmp(word, "rtc") == 0) && (n == 1)) { //RTC 1: lee la fecha y la hora del Tiny RTC
+	else if ((strcmp(word, "hora") == 0) && (n == 1)) { //RTC 1: lee la fecha y la hora del Tiny RTC
 		rtc_time_t t;
 
 		if (clock_Get(&t)) {
@@ -1292,35 +1353,36 @@ void command_Execute(char *line){
 			uart_Print("error: el Tiny RTC no responde (I2C2: PB10 PB9)\r\n");
 		}
 	}
-	else if ((strcmp(word, "rtc") == 0) && (strcmp(arg, "check") == 0)) { //RTC 2: verifica que el oscilador del DS1307 corre
+	else if ((strcmp(word, "hora") == 0) && (strcmp(arg, "probar") == 0)) { //RTC 2: verifica que el oscilador del DS1307 corre
 		if (!clock_Get(&rtc_check_first)) {
 			uart_Print("error: el Tiny RTC no responde (I2C2: PB10 PB9)\r\n");
 		}
 		else { //No se espera aqui: la segunda lectura la hace sample_Process() 1.5 s despues
 			rtc_check_pending = 1;
 			rtc_check_tick = HAL_GetTick();
-			uart_Print("rtc check: leyendo otra vez en 1.5 s...\r\n");
+			uart_Print("hora probar: leyendo otra vez en 1.5 s...\r\n");
 		}
 	}
-	else if ((strcmp(word, "rtc") == 0) && ((strcmp(arg, "12h") == 0) || (strcmp(arg, "24h") == 0))) { //RTC 3: formato de la hora
+	else if ((strcmp(word, "hora") == 0) && ((strcmp(arg, "12") == 0) || (strcmp(arg, "24") == 0))) { //RTC 3: formato de la hora
 		/* Se configura en el propio DS1307: bit 6 del registro 0x02 (1 = 12 h con AM/PM, 0 = 24 h).
 		 * La hora no cambia, solo la forma en que el chip la guarda */
-		if (ds1307_IsPresent() && ds1307_SetMode12(strcmp(arg, "12h") == 0)) {
-			snprintf(msg, sizeof msg, "ok: el Tiny RTC quedo en modo %s\r\n", arg);
+		if (ds1307_IsPresent() && ds1307_SetMode12(strcmp(arg, "12") == 0)) {
+			snprintf(msg, sizeof msg, "ok: el Tiny RTC quedo en formato de %s horas\r\n", arg);
 			uart_Print(msg);
 		}
 		else {
 			uart_Print("error: el Tiny RTC no responde (I2C2: PB10 PB9)\r\n");
 		}
 	}
-	else if ((strcmp(word, "rtc") == 0) && (strcmp(arg, "fecha") == 0)) { //RTC 4: formato de la fecha
-		char f[12] = "";
+	else if ((strcmp(word, "hora") == 0)) {
+		uart_Print("uso: hora | hora probar | hora 12|24\r\n");
+	}
+	else if (strcmp(word, "fecha") == 0) { //RTC 4: formato de la fecha
 		uint8_t i;
 		uint8_t found = 0;
 
-		(void)sscanf(line, "rtc fecha %11s", f);
 		for (i = 0; i < 4; i++) {
-			if (strcmp(f, date_fmt_names[i]) == 0) {
+			if (strcmp(arg, date_fmt_names[i]) == 0) {
 				date_fmt = i;
 				found = 1;
 			}
@@ -1330,25 +1392,27 @@ void command_Execute(char *line){
 			uart_Print(msg);
 		}
 		else {
-			uart_Print("usage: rtc fecha dmy|mdy|ymd|texto\r\n");
+			uart_Print("uso: fecha dma|mda|amd|texto  (dia/mes/anio, mes/dia/anio, anio-mes-dia, con nombre del mes)\r\n");
 		}
 	}
-	else if ((strcmp(word, "axis") == 0) && (n == 2)) {
+	else if ((strcmp(word, "eje") == 0) && (n == 2)) { //Eje de la grafica de la OLED
 		if (strcmp(arg, "x") == 0) graph_axis = 0;
 		else if (strcmp(arg, "y") == 0) graph_axis = 1;
 		else if (strcmp(arg, "z") == 0) graph_axis = 2;
-		else graph_axis = 3;
-		uart_Print("ok: axis\r\n");
+		else if (strcmp(arg, "todos") == 0) graph_axis = 3;
+		else { uart_Print("uso: eje x|y|z|todos\r\n"); return; }
+		snprintf(msg, sizeof msg, "ok: la OLED grafica %s\r\n", graph_axis == 3 ? "los 3 ejes" : arg);
+		uart_Print(msg);
 	}
-	else if (strcmp(word, "zero") == 0) { //zero: la posicion actual pasa a ser X=0, Y=0, Z=0. zero off: vuelve a las medidas reales
+	else if (strcmp(word, "cero") == 0) { //cero: la posicion actual pasa a ser X=0, Y=0, Z=0. cero quitar: medidas reales
 		accel_t a;
 		int32_t sum[3] = {0, 0, 0};
 		uint8_t i;
 
-		if ((n == 2) && (strcmp(arg, "off") == 0)) {
+		if ((n == 2) && (strcmp(arg, "quitar") == 0)) {
 			zero_off[0] = 0; zero_off[1] = 0; zero_off[2] = 0;
 			graph_count = 0;
-			uart_Print("ok: zero off (medidas reales: Z = +1 g en reposo)\r\n");
+			uart_Print("ok: medidas reales (Z = +9.81 m/s2 en reposo)\r\n");
 			return;
 		}
 		for (i = 0; i < 16; i++) { //Promedio de 16 lecturas para que el cero no quede con ruido
@@ -1357,48 +1421,64 @@ void command_Execute(char *line){
 				return;
 			}
 			sum[0] += a.x; sum[1] += a.y; sum[2] += a.z;
-			HAL_Delay(10); //El MPU da una muestra nueva cada 10 ms (160 ms en total, solo al pedir zero)
+			HAL_Delay(10); //El MPU da una muestra nueva cada 10 ms (160 ms en total, solo al pedir cero)
 		}
 		zero_off[0] = (int16_t) (sum[0] / 16);
 		zero_off[1] = (int16_t) (sum[1] / 16);
 		zero_off[2] = (int16_t) (sum[2] / 16);
 		graph_count = 0; //Grafica limpia desde el nuevo cero
-		snprintf(msg, sizeof msg, "ok: cero fijado (se resta X=%d Y=%d Z=%d mg)\r\n", zero_off[0], zero_off[1], zero_off[2]);
+		{
+			char ox[10], oy[10], oz[10];
+			format_MS2(ox, sizeof ox, zero_off[0], 2);
+			format_MS2(oy, sizeof oy, zero_off[1], 2);
+			format_MS2(oz, sizeof oz, zero_off[2], 2);
+			snprintf(msg, sizeof msg, "ok: cero fijado (se resta X=%s Y=%s Z=%s m/s2)\r\n", ox, oy, oz);
+		}
 		uart_Print(msg);
 	}
-	else if ((strcmp(word, "led") == 0) && (sscanf(line, "led %u %u %u", &r, &g, &b) == 3) && (r < 256) && (g < 256) && (b < 256)) {
-		led_mode = LED_COLOR; led_rgb[0] = (uint8_t) r; led_rgb[1] = (uint8_t) g; led_rgb[2] = (uint8_t) b;
-		uart_Print("ok: led color\r\n");
+	else if ((strcmp(word, "tira") == 0) && (strcmp(arg, "eje") == 0)) { //Salida 2: la tira sigue la inclinacion de un eje
+		if (strcmp(arg2, "x") == 0) led_axis = 0;
+		else if (strcmp(arg2, "y") == 0) led_axis = 1;
+		else if (strcmp(arg2, "z") == 0) led_axis = 2;
+		else { uart_Print("uso: tira eje x|y|z\r\n"); return; }
+		led_mode = LED_AXIS;
+		snprintf(msg, sizeof msg, "ok: la tira sigue el eje %c (%s)\r\n", 'X' + led_axis, led_axis == 0 ? "rojo" : (led_axis == 1 ? "verde" : "azul"));
+		uart_Print(msg);
 	}
-	else if ((strcmp(word, "led") == 0) && (n == 2)) {
-		if (strcmp(arg, "auto") == 0) led_mode = LED_AUTO;
-		else if (strcmp(arg, "off") == 0) led_mode = LED_OFF;
-		else if (strcmp(arg, "rainbow") == 0) led_mode = LED_RAINBOW;
-		else if (strcmp(arg, "red") == 0) { led_mode = LED_COLOR; led_rgb[0] = 255; led_rgb[1] = 0; led_rgb[2] = 0; }
-		else if (strcmp(arg, "green") == 0) { led_mode = LED_COLOR; led_rgb[0] = 0; led_rgb[1] = 255; led_rgb[2] = 0; }
-		else if (strcmp(arg, "blue") == 0) { led_mode = LED_COLOR; led_rgb[0] = 0; led_rgb[1] = 0; led_rgb[2] = 255; }
-		else if (strcmp(arg, "white") == 0) { led_mode = LED_COLOR; led_rgb[0] = 255; led_rgb[1] = 255; led_rgb[2] = 255; }
-		else { uart_Print("usage: led auto|off|rainbow|red|green|blue|white|R G B\r\n"); return; }
-		uart_Print("ok: led\r\n");
+	else if ((strcmp(word, "tira") == 0) && (n == 2)) { //Salida 1: colores y modos de la tira
+		if (strcmp(arg, "segundos") == 0) led_mode = LED_SECONDS;
+		else if (strcmp(arg, "apagar") == 0) led_mode = LED_OFF;
+		else if (strcmp(arg, "arcoiris") == 0) led_mode = LED_RAINBOW;
+		else if (strcmp(arg, "rojo") == 0) { led_mode = LED_COLOR; led_rgb[0] = 255; led_rgb[1] = 0; led_rgb[2] = 0; }
+		else if (strcmp(arg, "verde") == 0) { led_mode = LED_COLOR; led_rgb[0] = 0; led_rgb[1] = 255; led_rgb[2] = 0; }
+		else if (strcmp(arg, "azul") == 0) { led_mode = LED_COLOR; led_rgb[0] = 0; led_rgb[1] = 0; led_rgb[2] = 255; }
+		else if (strcmp(arg, "blanco") == 0) { led_mode = LED_COLOR; led_rgb[0] = 255; led_rgb[1] = 255; led_rgb[2] = 255; }
+		else { uart_Print("uso: tira eje x|y|z | tira segundos | tira rojo|verde|azul|blanco|arcoiris|apagar\r\n"); return; }
+		snprintf(msg, sizeof msg, "ok: tira %s\r\n", arg);
+		uart_Print(msg);
 	}
-	else if ((strcmp(word, "bright") == 0) && (n == 2)) {
+	else if (strcmp(word, "tira") == 0) {
+		uart_Print("uso: tira eje x|y|z | tira segundos | tira rojo|verde|azul|blanco|arcoiris|apagar\r\n");
+	}
+	else if ((strcmp(word, "brillo") == 0) && (n == 2)) {
 		if ((sscanf(arg, "%u", &h) == 1) && (h <= 100)) {
 			bright_pct = (int16_t) h;
-			uart_Print("ok: bright\r\n");
+			snprintf(msg, sizeof msg, "ok: brillo %u %%\r\n", h);
+			uart_Print(msg);
 		}
 		else {
-			uart_Print("usage: bright 0..100\r\n");
+			uart_Print("uso: brillo 0..100\r\n");
 		}
 	}
-	else if (strcmp(word, "mco") == 0) { //mco | mco hsi|lse|pll | mco div 1..5
+	else if (strcmp(word, "mco") == 0) { //mco | mco fuente hsi|lse|pll | mco divisor 1..5
 		if (n == 1) { //Solo "mco": muestra la configuracion actual
 			mco_Print();
 		}
-		else if (strcmp(arg, "hsi") == 0) {
+		else if ((strcmp(arg, "fuente") == 0) && (strcmp(arg2, "hsi") == 0)) {
 			mco_Set(RCC_MCO1SOURCE_HSI, mco_div);
 			mco_Print();
 		}
-		else if (strcmp(arg, "lse") == 0) {
+		else if ((strcmp(arg, "fuente") == 0) && (strcmp(arg2, "lse") == 0)) {
 			if (__HAL_RCC_GET_FLAG(RCC_FLAG_LSERDY) == RESET) { //El cristal de 32.768 kHz no arranco
 				uart_Print("error: el LSE no esta corriendo (revisa el cristal X2 de la Nucleo)\r\n");
 			}
@@ -1407,20 +1487,20 @@ void command_Execute(char *line){
 				mco_Print();
 			}
 		}
-		else if (strcmp(arg, "pll") == 0) {
+		else if ((strcmp(arg, "fuente") == 0) && (strcmp(arg2, "pll") == 0)) {
 			mco_Set(RCC_MCO1SOURCE_PLLCLK, mco_div);
 			mco_Print();
 		}
-		else if ((strcmp(arg, "div") == 0) && (sscanf(line, "mco div %u", &h) == 1) && (h >= 1) && (h <= 5)) {
+		else if ((strcmp(arg, "divisor") == 0) && (sscanf(arg2, "%u", &h) == 1) && (h >= 1) && (h <= 5)) {
 			mco_Set(mco_source, mco_div_table[h - 1]);
 			mco_Print();
 		}
 		else {
-			uart_Print("usage: mco | mco hsi|lse|pll | mco div 1..5\r\n");
+			uart_Print("uso: mco | mco fuente hsi|lse|pll | mco divisor 1..5\r\n");
 		}
 	}
 	else if (n > 0) {
-		uart_Print("error: unknown command or bad arguments (type help)\r\n");
+		uart_Print("error: comando desconocido o mal escrito (escribe ayuda)\r\n");
 	}
 }
 

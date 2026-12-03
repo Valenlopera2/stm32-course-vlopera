@@ -10,8 +10,12 @@
  * de pulsos. Con SPI1 a 6.25 MHz (APB2 100 MHz / 16) cada bit de SPI dura
  * 160 ns, entonces 8 bits de SPI (un byte) = 1.28 us = un bit del WS2812:
  *
- *   bit 0 del LED -> 0xE0 = 11100000 (alto 3 x 160 = 480 ns, bajo 800 ns)
+ *   bit 0 del LED -> 0xC0 = 11000000 (alto 2 x 160 = 320 ns, bajo 960 ns)
  *   bit 1 del LED -> 0xF8 = 11111000 (alto 5 x 160 = 800 ns, bajo 480 ns)
+ *
+ * Con 0xE0 (alto 480 ns) la tira leia todos los bits como 1 y solo se veia
+ * blanco: 480 ns esta dentro de la tabla (0.4 us +-150 ns) pero muy cerca del
+ * umbral de estos LEDs. Con 320 ns el 0 queda claro y sigue dentro de la tabla.
  *
  * Cada LED recibe 24 bits en orden G, R, B (el bit mas significativo
  * primero), o sea 24 bytes de SPI por LED. El envio va
@@ -32,7 +36,7 @@
 #define WS_TRAIL_BYTES      2U                                       //dos bytes en 0 al final: el MOSI se queda en bajo
 #define WS_BUF_SIZE         (WS_LEAD_BYTES + (WS2812_LED_COUNT * WS_BYTES_PER_LED) + WS_TRAIL_BYTES)
 #define WS_CODE_ONE         0xF8U                                    //0b11111000: bit 1 del LED (alto 800 ns)
-#define WS_CODE_ZERO        0xE0U                                    //0b11100000: bit 0 del LED (alto 480 ns)
+#define WS_CODE_ZERO        0xC0U                                    //0b11000000: bit 0 del LED (alto 320 ns)
 
 static SPI_HandleTypeDef *ws_spi = NULL;     //handle de SPI1, lo configura main.c
 static uint8_t spi_buf[WS_BUF_SIZE];         //lo que lee el DMA, ya codificado
