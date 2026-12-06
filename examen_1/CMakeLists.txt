@@ -17,7 +17,7 @@ project(examen_1)
 
 # Repositorio del STM32CubeF4: de aqui salen los .h de la HAL y de CMSIS
 set(CMSIS_ROOT "/home/valentina/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.0" CACHE PATH "STM32CubeF4 repository")
-# Los .c de la HAL se copian a Drivers/ del proyecto (como en la tarea 3); los .h salen de CMSIS_ROOT
+# Los .c de la HAL se copian a Drivers/ del proyecto; los .h salen de CMSIS_ROOT
 
 # Enable CMake support for ASM and C/CPP languages
 enable_language(C CXX ASM)
@@ -54,8 +54,6 @@ target_sources(${PROJECT_NAME} PRIVATE
   ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim.c
   ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim_ex.c
   ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_uart.c
-  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_adc.c
-  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_adc_ex.c
   ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_i2c.c
   ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_spi.c
 )
