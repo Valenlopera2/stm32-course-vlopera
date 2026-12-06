@@ -26,6 +26,8 @@
 #define DS1307_REG_HOURS   0x02U //registro de las horas
 #define DS1307_REG_WEEKDAY 0x03U //primer registro de la fecha
 #define DS1307_CH_BIT      0x80U //bit 7 de los segundos: Clock Halt
+#define DS1307_REG_RAM     0x08U //primer byte de la RAM del chip (0x08 a 0x3F, 56 bytes)
+#define DS1307_RAM_SIZE    56U   //bytes de RAM
 
 static bool rtc_present = false; //true si contesto en ds1307_Init
 static bool rtc_mode12 = false;  //true si el chip esta en modo 12 h (bit 6 del registro 0x02)
@@ -146,6 +148,26 @@ bool ds1307_SetMode12(bool mode12)
 	}
 	rtc_mode12 = mode12;
 	return true;
+}
+
+//Lee len bytes de la RAM del chip, a partir de offset (0 a 55). La pila la mantiene igual que a la hora
+bool ds1307_ReadRam(uint8_t offset, uint8_t *data, uint8_t len)
+{
+	if (((uint16_t)offset + len) > DS1307_RAM_SIZE) //Se sale de la RAM?
+	{
+		return false;
+	}
+	return dev_Read((uint8_t)(DS1307_REG_RAM + offset), data, len);
+}
+
+//Escribe len bytes en la RAM del chip, a partir de offset (0 a 55)
+bool ds1307_WriteRam(uint8_t offset, const uint8_t *data, uint8_t len)
+{
+	if (((uint16_t)offset + len) > DS1307_RAM_SIZE) //Se sale de la RAM?
+	{
+		return false;
+	}
+	return dev_Write((uint8_t)(DS1307_REG_RAM + offset), data, len);
 }
 
 //true si el chip esta en modo 12 h

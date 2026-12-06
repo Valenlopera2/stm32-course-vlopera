@@ -32,5 +32,7 @@ bool ds1307_SetTime(uint8_t hours, uint8_t minutes, uint8_t seconds); //cambia s
 bool ds1307_SetDate(uint8_t day, uint8_t month, uint8_t year);        //cambia solo la fecha (y calcula el dia de la semana)
 bool ds1307_SetMode12(bool mode12);                                  //pasa el chip a 12 h (AM/PM) o 24 h sin cambiar la hora
 bool ds1307_Is12h(void);                                             //true si el chip esta en modo 12 h
+bool ds1307_ReadRam(uint8_t offset, uint8_t *data, uint8_t len);      //lee de la RAM del chip (56 bytes, la respalda la pila)
+bool ds1307_WriteRam(uint8_t offset, const uint8_t *data, uint8_t len); //escribe en la RAM del chip
 
 #endif /* _DS1307_H_ */

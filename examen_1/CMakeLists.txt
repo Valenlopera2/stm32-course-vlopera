@@ -60,6 +60,11 @@ target_sources(${PROJECT_NAME} PRIVATE
   ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_spi.c
 )
 
+# main.c se recompila en CADA build para que __DATE__ y __TIME__ sean los de ahora (hora del computador, que rtc_Init
+# le pone al Tiny RTC). Se hace con un archivo que se vuelve a crear en cada build, sin tocar los fuentes
+add_custom_target(force_main ALL COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/force_main.stamp BYPRODUCTS ${CMAKE_BINARY_DIR}/force_main.stamp)
+set_source_files_properties(${CMAKE_SOURCE_DIR}/Core/Src/main.c PROPERTIES OBJECT_DEPENDS ${CMAKE_BINARY_DIR}/force_main.stamp)
+
 # Add include directories
 target_include_directories(${PROJECT_NAME} PRIVATE
   ${CMAKE_SOURCE_DIR}/Core/Inc
