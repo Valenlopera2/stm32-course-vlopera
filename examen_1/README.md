@@ -46,7 +46,7 @@ Nucleo-F411RE a 100 MHz con librerías HAL, organizado como una máquina de esta
 | Tiny RTC | `rtc` | Lee fecha y hora |
 | | `rtc check` | Lee, espera 1.5 s y vuelve a leer: verifica que el oscilador corre |
 | | `rtc 12h\|24h` | Formato de la hora, guardado en el propio DS1307 |
-| | `rtc fecha dmy\|mdy\|ymd\|texto` | Formato de la fecha |
+| | `rtc date dmy\|mdy\|ymd\|text` | Formato de la fecha |
 | | `rtc set HH:MM:SS DD/MM/AA` | Pone la hora y la fecha a mano (ej: `rtc set 14:05:00 06/12/26`) |
 | Acelerómetro | `accel` | Una lectura de X, Y, Z en m/s² |
 | | `accel capture` | 512 muestras por eje a 1 kHz (INT del MPU) en `int16_t cap_x/y/z[512]` |

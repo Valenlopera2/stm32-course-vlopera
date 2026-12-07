@@ -115,7 +115,7 @@
  * Comandos:
  *   help | info | scan | mode clock|accel|led
  *   mco | mco hsi|lse|pll | mco div 1..5
- *   rtc | rtc check | rtc 12h|24h | rtc fecha dmy|mdy|ymd|texto | rtc set HH:MM:SS DD/MM/AA
+ *   rtc | rtc check | rtc 12h|24h | rtc date dmy|mdy|ymd|text | rtc set HH:MM:SS DD/MM/AA
  *   accel | accel capture | accel dump | axis x|y|z|all | zero | zero off
  *   led axis x|y|z | led seconds | led red|green|blue|white|rainbow|off | bright 0..100
  ******************************************************************************
@@ -264,7 +264,7 @@ uint8_t led_rgb[3] = {255, 255, 255}; //Color de LED_COLOR (rojo, verde, azul de
 int16_t bright_pct = 30; //Brillo de la tira en % (comando bright)
 accel_t accel = {0, 0, 0}; //Ultima muestra del MPU6050 en mg
 uint8_t accel_ok = 0; //1 si la ultima lectura salio bien
-uint8_t date_fmt = 0; //Formato de la fecha: 0 DD/MM/AA, 1 MM/DD/AA, 2 AAAA-MM-DD, 3 DD MES AA (rtc fecha)
+uint8_t date_fmt = 0; //Formato de la fecha: 0 DD/MM/AA, 1 MM/DD/AA, 2 AAAA-MM-DD, 3 DD MES AA (rtc date)
 uint8_t frame_count = 0; //Muestras desde el ultimo cuadro
 uint8_t frame_flag = 0; //Toca dibujar un cuadro
 uint8_t pages_left = 0; //Paginas del cuadro que faltan por mandar
@@ -277,7 +277,7 @@ uint8_t graph_count = 0; //Cuantas hay (maximo 128)
 //Textos fijos para mostrar la fecha
 const char *day_names[8] = {"?", "Lunes", "Martes", "Miercoles", "Jueves", "Viernes", "Sabado", "Domingo"}; //Dia 1..7 (el 0 no se usa) [Puntero: day_names es un arreglo de punteros: cada uno guarda la direccion de un texto]
 const char *month_names[13] = {"???", "ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"}; //Mes 1..12 [Puntero: month_names es un arreglo de punteros: cada uno guarda la direccion de un texto]
-const char *date_fmt_names[4] = {"dmy", "mdy", "ymd", "texto"}; //day-month-year, month-day-year, year-month-day, con el nombre del mes (los nombres de "rtc fecha") [Puntero: date_fmt_names es un arreglo de punteros: cada uno guarda la direccion de un texto]
+const char *date_fmt_names[4] = {"dmy", "mdy", "ymd", "text"}; //day-month-year, month-day-year, year-month-day, con el nombre del mes (los nombres de "rtc date") [Puntero: date_fmt_names es un arreglo de punteros: cada uno guarda la direccion de un texto]
 
 //Cabecera de funciones (prototipos): le dicen al compilador que estas funciones existen mas abajo
 
@@ -304,7 +304,7 @@ void rtc_CheckFinish(void); //Segunda lectura del comando "rtc check"
 bool clock_Get(rtc_time_t *t); //Lee el Tiny RTC; false si no responde [Puntero: t es un puntero: guarda la direccion de un rtc_time_t]
 void build_Time(rtc_time_t *t); //Fecha y hora de cuando se compilo main.c (__DATE__ y __TIME__) [Puntero: t es un puntero: guarda la direccion de un rtc_time_t]
 void fmt_Time(char *out, size_t size, const rtc_time_t *t); //"14:05:09" o "02:05:09 PM" segun el modo del chip [Puntero: out es un puntero a texto: guarda la direccion de la primera letra; t es un puntero: guarda la direccion de un rtc_time_t]
-void fmt_Date(char *out, size_t size, const rtc_time_t *t); //La fecha en el formato elegido con "rtc fecha" [Puntero: out es un puntero a texto: guarda la direccion de la primera letra; t es un puntero: guarda la direccion de un rtc_time_t]
+void fmt_Date(char *out, size_t size, const rtc_time_t *t); //La fecha en el formato elegido con "rtc date" [Puntero: out es un puntero a texto: guarda la direccion de la primera letra; t es un puntero: guarda la direccion de un rtc_time_t]
 uint32_t time_Key(const rtc_time_t *t); //Fecha y hora en un solo numero, para comparar [Puntero: t es un puntero: guarda la direccion de un rtc_time_t]
 uint8_t weekday_Calc(uint8_t day, uint8_t month, uint8_t year); //1 = lunes ... 7 = domingo
 void draw_Clock(void); //Pantalla del modo hora
@@ -751,7 +751,7 @@ void fmt_Time(char *out, size_t size, const rtc_time_t *t){ //[Puntero: out es u
 	}
 }
 
-//La fecha en el formato de "rtc fecha": 01/12/26, 12/01/26, 2026-12-01 o 01 DIC 26
+//La fecha en el formato de "rtc date": 01/12/26, 12/01/26, 2026-12-01 o 01 DIC 26
 void fmt_Date(char *out, size_t size, const rtc_time_t *t){ //[Puntero: out es un puntero a texto: guarda la direccion de la primera letra; t es un puntero: guarda la direccion de un rtc_time_t]
 	if (date_fmt == 1) { //mdy: mes/dia/anio
 		snprintf(out, size, "%02u/%02u/%02u", t->month, t->day, t->year); //[Puntero: t->month: "->" lee los campos month, day, year en la direccion que guarda t]
@@ -759,7 +759,7 @@ void fmt_Date(char *out, size_t size, const rtc_time_t *t){ //[Puntero: out es u
 	else if (date_fmt == 2) { //ymd: anio-mes-dia
 		snprintf(out, size, "20%02u-%02u-%02u", t->year, t->month, t->day); //[Puntero: t->year: "->" lee los campos year, month, day en la direccion que guarda t]
 	}
-	else if (date_fmt == 3) { //texto: dia, nombre del mes y anio
+	else if (date_fmt == 3) { //text: dia, nombre del mes y anio
 		snprintf(out, size, "%02u %s %02u", t->day, month_names[(t->month <= 12) ? t->month : 0], t->year); //[Puntero: t->day: "->" lee los campos day, month, year en la direccion que guarda t]
 	}
 	else { //dmy (el de arranque): dia/mes/anio
@@ -1262,7 +1262,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           "  rtc check            verifica que el reloj avanza\r\n"
 		           "  rtc 12h|24h          formato de 12 h (AM/PM) o 24 h\r\n"
 		           "  rtc set HH:MM:SS DD/MM/AA   pone la hora y la fecha a mano\r\n"
-		           "  rtc fecha dmy|mdy|ymd|texto   formato de la fecha\r\n"); //Primera mitad (son textos seguidos, C los une en uno solo)
+		           "  rtc date dmy|mdy|ymd|text   formato de la fecha\r\n"); //Primera mitad (son textos seguidos, C los une en uno solo)
 		uart_Print(" Acelerometro (MPU6050, en m/s2)\r\n"
 		           "  accel                lee X Y Z una vez\r\n"
 		           "  accel capture        512 muestras por eje a 1 kHz\r\n"
@@ -1428,7 +1428,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			uart_Print("error: el Tiny RTC no responde (I2C2: PB10 PB9)\r\n");
 		}
 	}
-	else if ((strcmp(word, "rtc") == 0) && (strcmp(arg, "fecha") == 0)) { //RTC 4: formato de la fecha
+	else if ((strcmp(word, "rtc") == 0) && (strcmp(arg, "date") == 0)) { //RTC 4: formato de la fecha
 		uint8_t i; //Contador de formatos
 		uint8_t found = 0; //1 si la palabra es un formato valido
 
@@ -1443,7 +1443,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			uart_Print(msg);
 		}
 		else {
-			uart_Print("uso: rtc fecha dmy|mdy|ymd|texto\r\n");
+			uart_Print("uso: rtc date dmy|mdy|ymd|text\r\n");
 		}
 	}
 	else if ((strcmp(word, "rtc") == 0) && (strcmp(arg, "set") == 0)) { //RTC 5: pone la hora y la fecha a mano: rtc set HH:MM:SS DD/MM/AA
@@ -1468,8 +1468,8 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			uart_Print("uso: rtc set HH:MM:SS DD/MM/AA  (ej: rtc set 14:05:00 06/12/26)\r\n");
 		}
 	}
-	else if ((strcmp(word, "rtc") == 0)) { //Cualquier otro "rtc ...": muestra como se usa (va de ultimo: si estuviera antes, se tragaria a "rtc fecha")
-		uart_Print("uso: rtc | rtc check | rtc 12h|24h | rtc fecha dmy|mdy|ymd|texto | rtc set HH:MM:SS DD/MM/AA\r\n");
+	else if ((strcmp(word, "rtc") == 0)) { //Cualquier otro "rtc ...": muestra como se usa (va de ultimo: si estuviera antes, se tragaria a "rtc date")
+		uart_Print("uso: rtc | rtc check | rtc 12h|24h | rtc date dmy|mdy|ymd|text | rtc set HH:MM:SS DD/MM/AA\r\n");
 	}
 	else if ((strcmp(word, "axis") == 0) && (n == 2)) { //Eje de la grafica de la OLED
 		if (strcmp(arg, "x") == 0) graph_axis = 0; //Solo X
