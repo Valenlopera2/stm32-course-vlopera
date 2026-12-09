@@ -325,8 +325,8 @@ void init_USART2(void); //UART de la terminal con sus dos DMA
 void init_I2C1(void); //Bus de la OLED y el MPU6050
 void init_I2C2(void); //Bus del Tiny RTC
 void init_I2C1_DMA(void); //DMA para leer el MPU6050 en la captura
-void init_SPI1(void); //SPI de la tira con su DMA
-void init_MPU_INT(void); //PB5 como interrupcion externa (INT del MPU6050)
+void init_SPI1(void); //SPI de la tira con su DMAe
+void init_MPU_INT(void); //PB5 como interrupcion extrna (INT del MPU6050)
 void init_timer3(void); //TIM3: interrupcion cada 50 ms
 void init_timer4(void); //TIM4: interrupcion cada 250 ms
 void i2c_BusRecovery(GPIO_TypeDef *port, uint16_t scl, uint16_t sda); //Libera un bus I2C trabado [Puntero: port es un puntero: guarda la direccion de un GPIO_TypeDef]
