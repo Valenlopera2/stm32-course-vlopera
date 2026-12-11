@@ -15,6 +15,10 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/gcc-arm-none-eabi.cmake)
 # Project definition
 project(proyecto_emg)
 
+# Repositorio del STM32CubeF4: de aqui salen los .h de la HAL y de CMSIS
+set(CMSIS_ROOT "/home/valentina/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.0" CACHE PATH "STM32CubeF4 repository")
+# Los .c de la HAL se copian a Drivers/ del proyecto; los .h salen de CMSIS_ROOT
+
 # Enable CMake support for ASM and C/CPP languages
 enable_language(C CXX ASM)
 
@@ -30,12 +34,36 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/files.cmake)
 
 # Add sources to executable/library
 target_sources(${PROJECT_NAME} PRIVATE
-  # User defined sources
+  # Archivos del proyecto (main.c, startup, syscall.c y sysmem.c estan en cmake/files.cmake)
+  ${CMAKE_SOURCE_DIR}/Core/Src/stm32f4xx_it.c
+  ${CMAKE_SOURCE_DIR}/Core/Src/system_stm32f4xx.c
+  ${CMAKE_SOURCE_DIR}/Core/Src/oled.c
+  ${CMAKE_SOURCE_DIR}/Core/Src/font5x7.c
+  ${CMAKE_SOURCE_DIR}/Core/Src/ws2812.c
+
+  # Drivers HAL (copias locales en Drivers/STM32F4xx_HAL_Driver/Src)
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_rcc.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_gpio.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_cortex.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_flash.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_pwr.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_dma.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim_ex.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_uart.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_i2c.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_spi.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_adc.c
+  ${CMAKE_SOURCE_DIR}/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_adc_ex.c
 )
 
 # Add include directories
 target_include_directories(${PROJECT_NAME} PRIVATE
-  # User defined include directories
+  ${CMAKE_SOURCE_DIR}/Core/Inc
+  ${CMSIS_ROOT}/Drivers/STM32F4xx_HAL_Driver/Inc
+  ${CMSIS_ROOT}/Drivers/CMSIS/Core/Include
+  ${CMSIS_ROOT}/Drivers/CMSIS/Device/ST/STM32F4xx/Include
 )
 
 # Compiler options
@@ -45,7 +73,7 @@ target_compile_options(${PROJECT_NAME} PRIVATE
 
 # Add additional defined symbols
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-  # Add additional defined symbols here
+  STM32F411xE
 )
 
 # Linker options
@@ -60,5 +88,5 @@ target_link_directories(${PROJECT_NAME} PRIVATE
 
 # Add additional linker libraries
 target_link_libraries(${PROJECT_NAME} PRIVATE
-  # Add additional linker libraries here
+  m # libm (cosf, sinf, sqrtf...): aqui queda DESPUES de los .o; en flags.cmake queda antes y no encuentra las funciones
 )
