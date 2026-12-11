@@ -32,6 +32,7 @@ void oled_DrawHLine(int16_t x0, int16_t x1, int16_t y, uint8_t dotted); //linea 
 void oled_DrawRect(int16_t x, int16_t y, int16_t w, int16_t h);         //solo el borde de un rectangulo de w x h
 void oled_FillRect(int16_t x, int16_t y, int16_t w, int16_t h, bool on); //rectangulo relleno (on = prendido, false = borra)
 void oled_DrawCircle(int16_t xc, int16_t yc, int16_t r, bool fill);     //circulo de radio r, relleno o solo el borde
+void oled_SetTextColor(bool on);                                        //true = letras prendidas, false = apagadas (texto sobre fondo relleno)
 void oled_DrawChar(int16_t x, int16_t y, char c, uint8_t scale);        //un caracter, scale 1 = 5x7, 2 = 10x14...
 void oled_DrawString(int16_t x, int16_t y, const char *text, uint8_t scale); //un texto, cada letra ocupa 6*scale columnas
 oled_step_t oled_FlushStep(void);                                       //envia UNA pagina del framebuffer y dice como le fue

@@ -48,6 +48,16 @@ void ADC_IRQHandler(void){ //[Interrupcion: vector, aqui salta el micro cuando s
 	HAL_ADC_IRQHandler(&hadc1); //La HAL limpia el overrun y llama a HAL_ADC_ErrorCallback [Puntero: &hadc1 = le paso la direccion de hadc1, no una copia | Interrupcion: dentro de la interrupcion]
 }
 
+/* EXTI0: SW del joystick en PB0 -> HAL_GPIO_EXTI_Callback */
+void EXTI0_IRQHandler(void){ //[Interrupcion: vector, aqui salta el micro cuando suena esta interrupcion]
+	HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_0); //Mira el bit 0 de EXTI->PR, lo limpia y llama al callback [Interrupcion: dentro de la interrupcion]
+}
+
+/* EXTI15_10: boton azul B1 en PC13 (las lineas 10 a 15 comparten vector) -> HAL_GPIO_EXTI_Callback */
+void EXTI15_10_IRQHandler(void){ //[Interrupcion: vector, aqui salta el micro cuando suena esta interrupcion]
+	HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_13); //Mira el bit 13 de EXTI->PR, lo limpia y llama al callback [Interrupcion: dentro de la interrupcion]
+}
+
 /* TIM3: tick de la aplicacion (20 ms) -> HAL_TIM_PeriodElapsedCallback */
 void TIM3_IRQHandler(void){ //[Interrupcion: vector, aqui salta el micro cuando suena esta interrupcion]
 	HAL_TIM_IRQHandler(&htim3); //La HAL ve que fue la actualizacion del TIM3, la limpia y llama al callback (tick_flag = 1) [Puntero: &htim3 = le paso la direccion de htim3, no una copia | Interrupcion: dentro de la interrupcion]

@@ -54,6 +54,7 @@ static uint8_t framebuffer[OLED_WIDTH * OLED_PAGES]; //La copia de la pantalla: 
 static bool oled_present = false;                     //true si la pantalla contesto en oled_Init
 static uint8_t flush_page = 0U;                       //La siguiente pagina que va a mandar oled_FlushStep (0 a 7)
 static uint32_t oled_errors = 0U;                     //Mensajes I2C que han fallado (lo muestra el comando oled)
+static bool text_on = true;                           //Color de las letras: true = prendidas (normal), false = apagadas (sobre un fondo relleno)
 
 /* Secuencia de arranque del SSD1306 128x64 (comandos sacados del datasheet) */
 static const uint8_t oled_init_cmds[] = { //const = es una tabla fija, queda en la flash
@@ -186,6 +187,13 @@ void oled_DrawHLine(int16_t x0, int16_t x1, int16_t y, uint8_t dotted)
 	}
 }
 
+/* oled_SetTextColor: true = letras prendidas (normal); false = letras apagadas, para escribir
+ * sobre un rectangulo relleno (el boton seleccionado del menu). Queda asi hasta cambiarlo */
+void oled_SetTextColor(bool on)
+{
+	text_on = on; //Lo usan oled_DrawChar y oled_DrawString
+}
+
 /* oled_DrawRect: solo el borde de un rectangulo con su esquina de arriba a la izquierda en (x, y) */
 void oled_DrawRect(int16_t x, int16_t y, int16_t w, int16_t h)
 {
@@ -269,7 +277,7 @@ void oled_DrawChar(int16_t x, int16_t y, char c, uint8_t scale)
 				{
 					for (dy = 0U; dy < scale; dy++) //Y scale veces a lo alto
 					{
-						oled_SetPixel((int16_t)(x + (col * scale) + dx), (int16_t)(y + (row * scale) + dy), true); //Prende el pixel en su posicion final
+						oled_SetPixel((int16_t)(x + (col * scale) + dx), (int16_t)(y + (row * scale) + dy), text_on); //Prende (o apaga, si el texto va invertido) el pixel en su posicion final
 					}
 				}
 			}

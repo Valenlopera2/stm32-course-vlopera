@@ -37,9 +37,11 @@
  *   con un diodo en serie para que el "1" de 3.3 V del STM32 alcance). DO queda libre.
  * - PA0 (A0) = ADC1_IN0: senal del EMG que sale del adaptador de nivel (0 a 3.3 V, reposo en
  *   ~1.7 V). Tierra del circuito analogico unida con UN solo cable al GND de la Nucleo.
- * - Reservados para las siguientes etapas (todavia no se configuran):
- *     - PB4 (D5) = pulsador externo de modos (EXTI4)
- *     - PA6 = TIM3_CH1 si al final entra el servo (PWM de 50 Hz)
+ * - Joystick (alimentado a 3V3, NO a 5V: el ADC solo mide hasta 3.3 V):
+ *     - VRX -> PA1 (A1) = ADC1_IN1      - VRY -> PA4 (A2) = ADC1_IN4
+ *     - SW  -> PB0 (A3) = EXTI0, con filtro RC (ver "Boton" mas abajo)
+ *     - El boton azul B1 de la Nucleo (PC13 = EXTI13) hace lo mismo que el SW (respaldo)
+ * - Reservado: PA6 = TIM3_CH1 si al final entra el servo (PWM de 50 Hz)
  *
  * SOFTWARE
  * - Librerias HAL. El programa es una Maquina de Estados Finitos (FSM): un while(1) que da
@@ -75,15 +77,19 @@
  *     5. La pantalla va sola en el I2C1 (en el examen compartia el bus con el MPU6050).
  *   El comando oled muestra los errores y las recuperaciones que han ocurrido.
  *
- * - ADC1 + TIM2 + DMA (la senal del EMG):
+ * - ADC1 + TIM2 + DMA (la senal del EMG y el joystick):
  *     TIM2 cuenta a 100 MHz hasta 26042 y vuelve a 0: 100 MHz / 26042 = 3839.95 Hz. Cada vez
- *     que vuelve a 0 manda un pulso interno (TRGO) que arranca UNA conversion del ADC1. Asi el
+ *     que vuelve a 0 manda un pulso interno (TRGO) que arranca UNA secuencia del ADC1. Asi el
  *     muestreo es exacto y no depende de la CPU ni de lo que este haciendo la FSM.
+ *     El F411 tiene un solo ADC, asi que va en modo SCAN de 3 canales: cada disparo convierte
+ *     EMG (PA0) -> VRX (PA1) -> VRY (PA4), uno detras del otro (3 x 3.84 us = 11.5 us, de los
+ *     260 us que hay entre disparos). Los tres se muestrean a 3840 Hz.
  *     ADC1: 12 bits (0 a 4095 = 0 a 3.3 V), reloj de 25 MHz (APB2 / 4), 84 ciclos de muestreo
  *     (3.4 us cargando el condensador interno: suficiente para los ~11 kohm del adaptador).
- *     DMA2 stream 0 canal 0 en modo CIRCULAR: copia cada resultado a adc_buf[512] y al llegar
- *     al final vuelve al principio. Avisa dos veces por vuelta: a la mitad (muestras 0-255) y
- *     al final (256-511). Mientras la FSM procesa una mitad, el DMA esta llenando la otra.
+ *     DMA2 stream 0 canal 0 en modo CIRCULAR: copia cada resultado a adc_buf[1536] intercalados
+ *     (EMG0, X0, Y0, EMG1, X1, Y1...) y al llegar al final vuelve al principio. Avisa dos veces
+ *     por vuelta: a la mitad (tripletas 0-255) y al final (256-511). Mientras la FSM procesa
+ *     una mitad, el DMA esta llenando la otra.
  * - Por que 3840 Hz y 512 muestras: la resolucion de la FFT es fs / N = 3840 / 512 = 7.5 Hz
  *     por bin. La red electrica es de 60 Hz = bin 8 exacto, y sus armonicos (120, 180, 240...)
  *     caen exactos en los bins 16, 24, 32... Como cada uno queda en UN solo bin, se saltan
@@ -132,6 +138,27 @@
  * - Modo espectro (mode fft): el modulo de la FFT de 0 a 480 Hz (64 bins de 7.5 Hz, 2 pixeles
  *   cada uno) en escala logaritmica de 40 dB. Las rayitas punteadas marcan la banda que se usa
  *   para la fuerza (22.5 a 450 Hz). Arriba: la frecuencia mediana (MF).
+ * - Menu (mode menu): 6 botones en la pantalla (FUERZA, JUEGO, SENAL, FFT, CAL 0%, CAL 100%).
+ *   El joystick mueve la seleccion (el boton seleccionado se ve relleno) y el SW (o B1) lo
+ *   oprime. Desde cualquier otro modo, oprimir el SW abre el menu. En el modo senal, arriba y
+ *   abajo cambian el zoom.
+ * - Joystick: en cada bloque de 66.7 ms se promedian las 256 lecturas de VRX y de VRY (asi el
+ *   ruido no mueve nada). Por debajo de 1000 cuentas (~0.8 V) o por encima de 3000 (~2.4 V)
+ *   cuenta como movido; en medio es la zona muerta (palanca al centro). Un movimiento = un
+ *   paso en el menu; si se deja la palanca sostenida, repite cada 0.2 s despues de 0.4 s.
+ *   Si el joystick quedo girado en la protoboard: comandos joy swap / joy invx / joy invy.
+ * - Boton (SW del joystick o B1), antirrebote en dos partes:
+ *     1. Filtro RC en la protoboard:  3V3 --10k--+-- SW (al oprimir une ese punto con GND)
+ *                                                 |
+ *                                                1k
+ *                                                 |
+ *                                                 +-- PB0 --100nF-- GND
+ *        Al soltar, el condensador se carga por 10k + 1k (tau = 1.1 ms); los rebotes del
+ *        boton son mas cortos y no alcanzan a llegar al pin. El Schmitt trigger de la
+ *        entrada del STM32 convierte la subida lenta en un cambio limpio.
+ *     2. Confirmacion por software: el EXTI (flanco de bajada) solo anota la hora. 30 ms
+ *        despues, get_next_event() lee el pin: si sigue en 0 es una pulsacion de verdad
+ *        (EV_BUTTON); si ya volvio a 1 fue un rebote y se ignora. No hace falta otro timer.
  * - Modo juego (mode game): "mantente en la zona". La zona objetivo avanza de derecha a
  *   izquierda; la bolita es la fuerza de la persona. Se alterna CONTRAER (zona arriba) y
  *   RELAJAR (zona abajo). Si en una contraccion la bolita pasa al menos 60% del tiempo dentro
@@ -159,6 +186,7 @@
  *   ------------------  ------------------  ------------------  -----------------------------------
  *   STATE_IDLE          EV_RX_BLOCK         STATE_RX            -
  *   STATE_IDLE          EV_ADC_BLOCK        STATE_FFT           -
+ *   STATE_IDLE          EV_BUTTON           STATE_BUTTON        -
  *   STATE_IDLE          EV_APP_TICK         STATE_TICK          -
  *   STATE_IDLE          EV_BLINK_TICK       STATE_BLINK         -
  *   STATE_IDLE          EV_DUMP             STATE_DUMP          -
@@ -166,7 +194,8 @@
  *   STATE_IDLE          EV_OLED_PAGE        STATE_FLUSH         -
  *   STATE_IDLE          EV_FRAME_TICK       STATE_DRAW          -
  *   STATE_RX            (incondicional)     STATE_IDLE          rx_Process(): eco, lineas y comandos
- *   STATE_FFT           (incondicional)     STATE_IDLE          emg_Process(): FFT, fuerza, MF, calibracion
+ *   STATE_FFT           (incondicional)     STATE_IDLE          emg_Process(): FFT, fuerza, MF, calibracion, joystick
+ *   STATE_BUTTON        (incondicional)     STATE_IDLE          ui_Press(): abre el menu u oprime el boton seleccionado
  *   STATE_TICK          (incondicional)     STATE_LEDS          app_Tick(): fuerza, pico, reps, juego
  *   STATE_LEDS          (incondicional)     STATE_IDLE          leds_Update()
  *   STATE_BLINK         (incondicional)     STATE_IDLE          led_Toggle()
@@ -177,7 +206,7 @@
  *   STATE_ERROR         (cualquiera)        STATE_IDLE          recuperacion
  *
  * Comandos:
- *   help | info | mode force|game|signal|fft | zoom 1|2|4
+ *   help | info | mode menu|force|game|signal|fft | zoom 1|2|4 | joy | joy swap|invx|invy
  *   emg | emg capture | emg dump | fft dump | cal | cal rest | cal max | band LO HI | notch on|off
  *   sim off|wave|bot | force 0..100 | peak reset | reps reset
  *   game start | game level 1..5
@@ -210,7 +239,14 @@
 #define FS_HZ            3840.0f //Frecuencia de muestreo del EMG (100 MHz / 26042 = 3839.95 Hz)
 #define TIM2_PERIOD      26042U //Cuentas del TIM2 entre muestra y muestra
 #define FFT_N            512U  //Puntos de la FFT (potencia de 2): ventana de 133 ms
-#define ADC_HALF         256U  //Muestras nuevas por cada aviso del DMA (66.7 ms)
+#define ADC_HALF         256U  //Muestras nuevas de cada canal por cada aviso del DMA (66.7 ms)
+#define ADC_CH           3U    //Canales en la secuencia del ADC: EMG, VRX, VRY
+#define JOY_LOW          1000U //Por debajo (~0.8 V): palanca movida hacia un lado
+#define JOY_HIGH         3000U //Por encima (~2.4 V): palanca movida hacia el otro lado
+#define JOY_REPEAT_FIRST 6U    //Bloques (de 66.7 ms) sostenido antes de repetir: 0.4 s
+#define JOY_REPEAT_EVERY 3U    //Despues repite cada 3 bloques: 0.2 s
+#define BTN_DEBOUNCE_MS  30U   //Espera para confirmar una pulsacion
+#define MENU_ITEMS       6U    //Botones del menu
 #define BIN_HZ           (FS_HZ / (float) FFT_N) //Resolucion de la FFT: 7.5 Hz por bin
 #define MAINS_BIN        8U    //60 Hz / 7.5 Hz: los armonicos de la red caen en los multiplos de 8
 #define ADC_MV           (3300.0f / 4095.0f) //mV por cuenta del ADC
@@ -259,6 +295,7 @@ typedef enum {
 	STATE_IDLE, //Reposo: espera un evento sin hacer nada mas (no bloquea)
 	STATE_RX, //Procesa un bloque recibido por DMA: eco, armado de lineas y comandos
 	STATE_FFT, //Procesa 256 muestras nuevas del EMG: FFT, fuerza, frecuencia mediana
+	STATE_BUTTON, //Se oprimio el SW del joystick (o B1): abre el menu o elige un boton
 	STATE_TICK, //Tick de 20 ms: fuerza, pico, repeticiones y juego
 	STATE_LEDS, //Calcula los colores y manda la tira por DMA
 	STATE_BLINK, //Cambia el LED de PH1
@@ -275,6 +312,7 @@ typedef enum {
 	EV_NONE, //No ha ocurrido nada
 	EV_RX_BLOCK, //El DMA de la UART entrego un bloque de bytes
 	EV_ADC_BLOCK, //El DMA del ADC lleno una mitad del buffer (256 muestras)
+	EV_BUTTON, //Pulsacion confirmada (30 ms despues del flanco, el pin sigue en 0)
 	EV_APP_TICK, //Vencio el tick de la aplicacion (20 ms)
 	EV_BLINK_TICK, //Vencio el periodo del blinky (250 ms)
 	EV_DUMP, //Hay un dump en curso y cabe mas texto en la UART
@@ -288,8 +326,18 @@ typedef enum {
 	MODE_FORCE, //Medidor de fuerza: numero, barra de cuadritos y flechita del maximo
 	MODE_GAME, //Juego de rehabilitacion "mantente en la zona"
 	MODE_SIGNAL, //La senal de PA0 en el tiempo (osciloscopio)
-	MODE_FFT //El espectro de la senal (modulo de la FFT)
+	MODE_FFT, //El espectro de la senal (modulo de la FFT)
+	MODE_MENU //Menu con botones manejado con el joystick
 } Mode_t;
+
+//Hacia donde se movio el joystick
+typedef enum {
+	JOY_NONE, //Al centro
+	JOY_UP, //Arriba
+	JOY_DOWN, //Abajo
+	JOY_LEFT, //Izquierda
+	JOY_RIGHT //Derecha
+} Joy_t;
 
 //De donde sale la fuerza
 typedef enum {
@@ -348,7 +396,7 @@ volatile uint8_t tick_flag = 0; //La levanta el TIM3 cada 20 ms [Interrupcion: v
 volatile uint8_t blink_flag = 0; //La levanta el TIM4 cada 250 ms [Interrupcion: volatile porque la cambia una interrupcion]
 
 //EMG: muestras del ADC y FFT
-uint16_t adc_buf[2 * ADC_HALF]; //El DMA escribe aqui sin parar (circular): mitad 0 y mitad 1
+uint16_t adc_buf[2 * ADC_HALF * ADC_CH]; //El DMA escribe aqui sin parar (circular): EMG, X, Y, EMG, X, Y... mitad 0 y mitad 1
 volatile uint8_t adc_ready = 0; //1: hay una mitad lista para la FSM [Interrupcion: volatile porque la cambia una interrupcion]
 volatile uint8_t adc_block = 0; //Cual mitad se lleno (0 o 1) [Interrupcion: volatile porque la cambia una interrupcion]
 volatile uint32_t adc_missed = 0; //Mitades que llegaron antes de procesar la anterior (no deberia pasar) [Interrupcion: volatile porque la cambia una interrupcion]
@@ -374,6 +422,21 @@ uint16_t emg_min = 0; //Muestra mas baja de la ventana (cuentas)
 uint16_t emg_max = 0; //Muestra mas alta de la ventana (cuentas)
 uint32_t sat_until = 0; //Hasta cuando se muestra SAT (ms)
 uint32_t emg_windows = 0; //Ventanas procesadas desde el arranque
+
+//Joystick y boton
+uint16_t joy_x = 2048; //Promedio de VRX en el ultimo bloque (cuentas)
+uint16_t joy_y = 2048; //Promedio de VRY
+uint8_t joy_swap = 1; //1: izquierda/derecha se lee de VRY y arriba/abajo de VRX. En 1 porque el joystick quedo girado en la protoboard (sin esto, derecha subia e izquierda bajaba)
+uint8_t joy_inv_x = 0; //1: izquierda y derecha al reves
+uint8_t joy_inv_y = 0; //1: arriba y abajo al reves
+Joy_t joy_last = JOY_NONE; //Direccion del bloque anterior
+uint8_t joy_hold = 0; //Bloques seguidos en la misma direccion (para repetir)
+volatile uint8_t btn_pending = 0; //1: llego un flanco de bajada y se esta esperando para confirmar [Interrupcion: volatile porque la cambia una interrupcion]
+volatile uint16_t btn_pin = 0; //Cual boton fue: GPIO_PIN_0 (SW) o GPIO_PIN_13 (B1) [Interrupcion: volatile porque la cambia una interrupcion]
+volatile uint32_t btn_tick = 0; //Momento (ms) del flanco [Interrupcion: volatile porque la cambia una interrupcion]
+uint32_t btn_presses = 0; //Pulsaciones confirmadas (comando joy)
+uint8_t menu_sel = 0; //Boton seleccionado del menu (0 a 5)
+const char *menu_names[MENU_ITEMS] = {"FUERZA", "JUEGO", "SENAL", "FFT", "CAL 0%", "CAL 100%"}; //Textos de los botones [Puntero: arreglo de punteros: cada uno guarda la direccion de un texto]
 
 //Datos para los modos senal y espectro
 uint16_t scope_min[OLED_WIDTH]; //Muestra mas baja de cada columna (cuentas)
@@ -493,6 +556,14 @@ void draw_Game(void); //Pantalla del juego
 void draw_GameOver(void); //Resumen de la sesion del juego
 void draw_Signal(void); //Modo senal: osciloscopio
 void draw_Spectrum(void); //Modo espectro: modulo de la FFT
+void joy_Update(const uint16_t *src); //Promedia VRX y VRY del bloque y convierte la palanca en pasos del menu [Puntero: src guarda la direccion de la primera tripleta]
+int8_t joy_Axis(uint16_t value, uint8_t invert); //Una lectura a -1, 0 o +1
+void ui_Move(Joy_t dir); //Lo que hace un movimiento del joystick segun el modo
+void ui_Press(void); //Lo que hace una pulsacion segun el modo
+void menu_Select(uint8_t item); //Ejecuta el boton item del menu
+uint8_t menu_ItemOf(Mode_t m); //Boton del menu que corresponde a un modo
+void cal_Start(Cal_t which); //Arranca cal rest o cal max (3 s)
+void draw_Menu(void); //Pantalla del menu
 void scope_Push(const uint16_t *src); //Resume 256 muestras nuevas en 16 columnas del modo senal [Puntero: src guarda la direccion de la primera muestra]
 void draw_ArrowUp(int16_t x, int16_t y); //Flechita que apunta hacia arriba con la punta en (x, y)
 int16_t bar_X(float pct); //Columna de la barra que corresponde a un %
@@ -586,6 +657,10 @@ int main(void){
 				current_state = STATE_FFT; //La siguiente vuelta calcula la FFT
 				state_entry_flag = 1;
 			}
+			else if (current_event == EV_BUTTON) { //Pulsacion confirmada
+				current_state = STATE_BUTTON; //La siguiente vuelta la atiende
+				state_entry_flag = 1;
+			}
 			else if (current_event == EV_APP_TICK) { //Sono el TIM3 (20 ms)
 				current_state = STATE_TICK; //La siguiente vuelta calcula la fuerza
 				state_entry_flag = 1;
@@ -624,6 +699,15 @@ int main(void){
 		case STATE_FFT: //256 muestras nuevas: FFT y fuerza (tiene 66 ms antes de que el DMA vuelva a esa mitad)
 			if (state_entry_flag) {
 				emg_Process(); //Ventana, FFT, RMS de la banda, fuerza, frecuencia mediana
+				state_entry_flag = 0;
+			}
+			current_state = STATE_IDLE; //Termino: vuelve a reposo
+			state_entry_flag = 1;
+			break;
+
+		case STATE_BUTTON: //SW del joystick o B1
+			if (state_entry_flag) {
+				ui_Press(); //Abre el menu u oprime el boton seleccionado
 				state_entry_flag = 0;
 			}
 			current_state = STATE_IDLE; //Termino: vuelve a reposo
@@ -732,7 +816,7 @@ int main(void){
 /* get_next_event: la "revisada de notas" que hace STATE_IDLE en cada vuelta.
  * Mira las banderas en orden de importancia; la primera que encuentre levantada la BAJA
  * (la pone en 0) y devuelve el evento que le corresponde. Solo devuelve UN evento por vuelta.
- * Orden: texto de CoolTerm > muestras del EMG > tick (TIM3) > blink (TIM4) > dump
+ * Orden: texto de CoolTerm > muestras del EMG > boton > tick (TIM3) > blink (TIM4) > dump
  *        > recuperar la pantalla > paginas de la pantalla > cuadro nuevo de la pantalla.
  * Las muestras del EMG van de segundas: la FSM tiene 66 ms para leer una mitad antes de que
  * el DMA vuelva a escribir encima.
@@ -746,6 +830,13 @@ Event_t get_next_event(void){
 	if (adc_ready == 1) { //El DMA lleno una mitad del buffer del ADC [Interrupcion: bandera que cambia una interrupcion: adc_ready]
 		adc_ready = 0; //Se baja la bandera [Interrupcion: bandera que cambia una interrupcion: adc_ready]
 		return EV_ADC_BLOCK;
+	}
+	if ((btn_pending == 1) && ((now - btn_tick) >= BTN_DEBOUNCE_MS)) { //Pasaron 30 ms desde el flanco [Interrupcion: bandera que cambia una interrupcion: btn_pending, btn_tick]
+		GPIO_TypeDef *port = (btn_pin == GPIO_PIN_13) ? GPIOC : GPIOB; //B1 esta en el puerto C y el SW en el B [Puntero: port guarda la direccion de los registros del puerto | Interrupcion: bandera que cambia una interrupcion: btn_pin]
+		btn_pending = 0; //Se baja la bandera: se acepta un flanco nuevo [Interrupcion: bandera que cambia una interrupcion: btn_pending]
+		if (HAL_GPIO_ReadPin(port, btn_pin) == GPIO_PIN_RESET) { //Sigue en 0: pulsacion de verdad [Puntero: port]
+			return EV_BUTTON;
+		}
 	}
 	if (tick_flag == 1) { //Sono el TIM3 [Interrupcion: bandera que cambia una interrupcion: tick_flag]
 		tick_flag = 0; //Se baja la bandera [Interrupcion: bandera que cambia una interrupcion: tick_flag]
@@ -854,7 +945,7 @@ void force_Update(void){
  * 6. Calibracion y captura, si se pidieron por la terminal. */
 void emg_Process(void){
 	uint8_t block = adc_block; //Mitad que se lleno (se copia ya, por si llega otra) [Interrupcion: bandera que cambia una interrupcion: adc_block]
-	const uint16_t *src = &adc_buf[block * ADC_HALF]; //Primera muestra de esa mitad [Puntero: src guarda la direccion de la primera muestra nueva]
+	const uint16_t *src = &adc_buf[block * ADC_HALF * ADC_CH]; //Primera tripleta de esa mitad [Puntero: src guarda la direccion de la primera muestra nueva]
 	uint16_t i; //Contador de muestras y bins
 	uint32_t sum = 0; //Suma de las muestras (para el promedio)
 	float mean; //Promedio de la ventana (cuentas)
@@ -866,7 +957,10 @@ void emg_Process(void){
 
 	//1. Ventana deslizante
 	memmove(&win_raw[0], &win_raw[ADC_HALF], ADC_HALF * sizeof(uint16_t)); //La mitad nueva de antes pasa a ser la vieja [Puntero: &win_raw[...] = la direccion de ese elemento]
-	memcpy(&win_raw[ADC_HALF], src, ADC_HALF * sizeof(uint16_t)); //Las 256 muestras nuevas al final [Puntero: src]
+	for (i = 0; i < ADC_HALF; i++) { //De cada tripleta (EMG, X, Y) se toma solo el EMG
+		win_raw[ADC_HALF + i] = src[i * ADC_CH]; //Posiciones 0, 3, 6... [Puntero: src[...] lee la muestra en la direccion src + indice]
+	}
+	joy_Update(src); //Con las mismas tripletas: X e Y del joystick [Puntero: le paso la direccion de la primera tripleta]
 	scope_Push(&win_raw[ADC_HALF]); //16 columnas nuevas para el modo senal [Puntero: la direccion de la primera muestra nueva]
 	if (halves_filled < 2) { //Recien arrancado: la ventana todavia no esta completa
 		halves_filled++;
@@ -1118,7 +1212,7 @@ void dump_Step(void){
 void adc_Restart(void){
 	(void)HAL_ADC_Stop_DMA(&hadc1); //Detiene todo [Puntero: &hadc1 = le paso la direccion de hadc1, no una copia]
 	halves_filled = 0; //La ventana se vuelve a llenar desde cero
-	if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *) adc_buf, 2 * ADC_HALF) != HAL_OK) { //Arranca otra vez [Puntero: (uint32_t *) adc_buf = la direccion del buffer, la HAL la pide con ese tipo | Interrupcion: el DMA avisa con interrupciones]
+	if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *) adc_buf, 2 * ADC_HALF * ADC_CH) != HAL_OK) { //Arranca otra vez [Puntero: (uint32_t *) adc_buf = la direccion del buffer, la HAL la pide con ese tipo | Interrupcion: el DMA avisa con interrupciones]
 		adc_restart = 1; //Se intenta en la siguiente vuelta [Interrupcion: bandera que cambia una interrupcion: adc_restart]
 	}
 }
@@ -1132,6 +1226,163 @@ const char *source_Tag(void){ //[Puntero: devuelve la direccion de un texto]
 		return "SAT";
 	}
 	return "EMG";
+}
+
+/* joy_Update: promedia las 256 lecturas de VRX y VRY del bloque (posiciones 1 y 2 de cada
+ * tripleta) y decide la direccion. Un paso cuando la palanca sale del centro; si se sostiene,
+ * repite despues de 0.4 s cada 0.2 s */
+void joy_Update(const uint16_t *src){ //[Puntero: src guarda la direccion de la primera tripleta]
+	uint32_t sx = 0, sy = 0; //Sumas
+	uint16_t i; //Tripleta
+	uint16_t lr, ud; //Lectura que se usa para izquierda/derecha y para arriba/abajo
+	int8_t dx, dy; //-1, 0, +1
+	Joy_t dir = JOY_NONE; //Direccion de este bloque
+
+	for (i = 0; i < ADC_HALF; i++) {
+		sx += src[i * ADC_CH + 1]; //VRX [Puntero: src[...] lee en la direccion src + indice]
+		sy += src[i * ADC_CH + 2]; //VRY
+	}
+	joy_x = (uint16_t) (sx / ADC_HALF); //Promedio: el ruido se cancela
+	joy_y = (uint16_t) (sy / ADC_HALF);
+
+	lr = joy_swap ? joy_y : joy_x; //Si el joystick esta girado, los ejes se cambian
+	ud = joy_swap ? joy_x : joy_y;
+	dx = joy_Axis(lr, joy_inv_x); //-1 izquierda, +1 derecha
+	dy = joy_Axis(ud, joy_inv_y); //-1 abajo, +1 arriba
+	if (dx != 0) { //Si se movio en diagonal, gana izquierda/derecha
+		dir = (dx < 0) ? JOY_LEFT : JOY_RIGHT;
+	}
+	else if (dy != 0) {
+		dir = (dy > 0) ? JOY_UP : JOY_DOWN;
+	}
+
+	if (dir != joy_last) { //Cambio de direccion (o volvio al centro)
+		joy_last = dir;
+		joy_hold = 0;
+		if (dir != JOY_NONE) {
+			ui_Move(dir); //Un paso
+		}
+	}
+	else if (dir != JOY_NONE) { //Sostenido en la misma direccion
+		joy_hold++;
+		if ((joy_hold >= JOY_REPEAT_FIRST) && (((joy_hold - JOY_REPEAT_FIRST) % JOY_REPEAT_EVERY) == 0)) {
+			ui_Move(dir); //Repite
+		}
+	}
+}
+
+//Una lectura del joystick a -1, 0 o +1 (zona muerta entre 1000 y 3000 cuentas)
+int8_t joy_Axis(uint16_t value, uint8_t invert){
+	if (invert) { //Eje al reves
+		value = (uint16_t) (4095 - value);
+	}
+	if (value < JOY_LOW) {
+		return -1;
+	}
+	if (value > JOY_HIGH) {
+		return 1;
+	}
+	return 0;
+}
+
+/* ui_Move: un paso del joystick.
+ * Menu: mueve la seleccion en la cuadricula de 2 columnas x 3 filas (da la vuelta en los bordes).
+ * Modo senal: arriba y abajo cambian el zoom (1, 2, 4). En los demas modos no hace nada */
+void ui_Move(Joy_t dir){
+	uint8_t row = (uint8_t) (menu_sel / 2); //Fila del boton (0 a 2)
+	uint8_t col = (uint8_t) (menu_sel % 2); //Columna (0 o 1)
+
+	if (mode == MODE_MENU) {
+		if ((dir == JOY_LEFT) || (dir == JOY_RIGHT)) {
+			col = (uint8_t) (1 - col); //Solo hay dos columnas: cambia a la otra
+		}
+		else if (dir == JOY_UP) {
+			row = (uint8_t) ((row + 2) % 3); //Una fila arriba (de la primera pasa a la ultima)
+		}
+		else if (dir == JOY_DOWN) {
+			row = (uint8_t) ((row + 1) % 3); //Una fila abajo
+		}
+		menu_sel = (uint8_t) (row * 2 + col);
+		frame_flag = 1; //Que se vea ya, sin esperar el siguiente cuadro
+	}
+	else if (mode == MODE_SIGNAL) {
+		if ((dir == JOY_UP) && (scope_zoom < 4)) {
+			scope_zoom = (uint8_t) (scope_zoom * 2); //1 -> 2 -> 4
+		}
+		else if ((dir == JOY_DOWN) && (scope_zoom > 1)) {
+			scope_zoom = (uint8_t) (scope_zoom / 2); //4 -> 2 -> 1
+		}
+	}
+}
+
+/* ui_Press: lo que hace STATE_BUTTON. En el menu oprime el boton seleccionado; en cualquier
+ * otro modo abre el menu con el boton de ese modo ya seleccionado */
+void ui_Press(void){
+	btn_presses++;
+	if (mode == MODE_MENU) {
+		menu_Select(menu_sel);
+	}
+	else {
+		menu_sel = menu_ItemOf(mode); //Arranca parado en el modo que estaba
+		mode = MODE_MENU;
+		uart_Print("\r\n[menu] abierto\r\n> ");
+	}
+	frame_flag = 1; //Cuadro nuevo ya
+}
+
+//Ejecuta un boton del menu (tambien lo podria usar un comando)
+void menu_Select(uint8_t item){
+	char msg[48]; //Aviso por la terminal
+
+	switch (item) {
+	case 0: //FUERZA
+		mode = MODE_FORCE;
+		break;
+	case 1: //JUEGO: sesion nueva
+		game_Start();
+		mode = MODE_GAME;
+		break;
+	case 2: //SENAL
+		mode = MODE_SIGNAL;
+		break;
+	case 3: //FFT
+		mode = MODE_FFT;
+		break;
+	case 4: //CAL 0%: reposo, y se muestra la pantalla de fuerza con la cuenta regresiva
+		cal_Start(CAL_REST);
+		mode = MODE_FORCE;
+		break;
+	default: //CAL 100%: maximo
+		cal_Start(CAL_MAX);
+		mode = MODE_FORCE;
+		break;
+	}
+	snprintf(msg, sizeof msg, "\r\n[menu] %s\r\n> ", menu_names[item]);
+	uart_Print(msg);
+}
+
+//Boton del menu que corresponde a cada modo (para abrir el menu parado ahi)
+uint8_t menu_ItemOf(Mode_t m){
+	if (m == MODE_GAME) {
+		return 1;
+	}
+	if (m == MODE_SIGNAL) {
+		return 2;
+	}
+	if (m == MODE_FFT) {
+		return 3;
+	}
+	return 0; //Fuerza (y cualquier otro)
+}
+
+//Arranca una calibracion de 3 s (la terminan cal_Update y emg_Process)
+void cal_Start(Cal_t which){
+	cal_mode = which;
+	cal_end = HAL_GetTick() + CAL_MS; //3 s desde ahora
+	cal_acc = 0.0f;
+	cal_count = 0;
+	cal_peak = 0.0f;
+	uart_Print((which == CAL_REST) ? "cal rest: quede relajada 3 s...\r\n" : "cal max: apriete lo mas fuerte que pueda 3 s...\r\n");
 }
 
 /* scope_Push: el modo senal muestra 0.53 s en 128 columnas. Cada columna resume 16 muestras
@@ -1377,6 +1628,9 @@ void oled_Draw(void){
 	else if (mode == MODE_FFT) {
 		draw_Spectrum();
 	}
+	else if (mode == MODE_MENU) {
+		draw_Menu();
+	}
 	else if (game_over) {
 		draw_GameOver();
 	}
@@ -1538,6 +1792,36 @@ void draw_GameOver(void){
 	draw_Centered(20, txt, 3); //Aciertos en grande
 	draw_Centered(44, "aciertos", 1);
 	draw_Centered(56, "game start: otra", 1);
+}
+
+/* Menu (128 x 64, bicolor):
+ *   AMARILLO fila 0   MENU                       EMG
+ *   AMARILLO fila 8   mueve y oprime
+ *   AZUL filas 18-63  6 botones en 2 columnas x 3 filas, de 61 x 14 pixeles.
+ *                     El seleccionado va relleno con las letras apagadas */
+void draw_Menu(void){
+	uint8_t i; //Boton
+	int16_t bx, by; //Esquina del boton
+	int16_t tw; //Ancho del texto
+
+	oled_DrawString(0, 0, "MENU", 1);
+	oled_DrawString(110, 0, source_Tag(), 1);
+	oled_DrawString(0, 8, "mueve y oprime", 1);
+
+	for (i = 0; i < MENU_ITEMS; i++) {
+		bx = (int16_t) ((i % 2) ? 66 : 1); //Columna izquierda o derecha
+		by = (int16_t) (18 + (i / 2) * 16); //Filas 18, 34 y 50
+		tw = (int16_t) (strlen(menu_names[i]) * 6 - 1); //Ancho real del texto
+		if (i == menu_sel) { //Seleccionado: relleno y letras apagadas
+			oled_FillRect(bx, by, 61, 14, true);
+			oled_SetTextColor(false);
+		}
+		else { //Normal: solo el borde
+			oled_DrawRect(bx, by, 61, 14);
+		}
+		oled_DrawString((int16_t) (bx + (61 - tw) / 2), (int16_t) (by + 4), menu_names[i], 1); //Texto centrado en el boton
+		oled_SetTextColor(true); //Siempre se deja en normal
+	}
 }
 
 /* Modo senal (128 x 64, bicolor):
@@ -1782,6 +2066,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		uart_Print("Commands:\r\n"
 		           " General\r\n"
 		           "  info                 estado de la pantalla, la tira y la fuerza\r\n"
+		           "  mode menu            OLED con el menu de botones (joystick)\r\n"
 		           "  mode force           OLED con el medidor de fuerza\r\n"
 		           "  mode game            OLED con el juego \"mantente en la zona\"\r\n"
 		           "  mode signal          OLED con la senal de PA0 (osciloscopio, 0.53 s)\r\n"
@@ -1807,6 +2092,9 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           " Juego\r\n"
 		           "  game start           sesion nueva (10 contracciones)\r\n"
 		           "  game level 1..5      nivel con el que empieza la sesion\r\n"
+		           " Joystick\r\n"
+		           "  joy                  lecturas de VRX y VRY, direccion y pulsaciones\r\n"
+		           "  joy swap|invx|invy   cambia los ejes o los invierte (joystick girado)\r\n"
 		           " Tira LED\r\n"
 		           "  led on|off           enciende o apaga la tira\r\n"
 		           "  bright 0..100        brillo de la tira en %\r\n"
@@ -1822,7 +2110,8 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		snprintf(msg, sizeof msg, "OLED (0x3C, I2C1 PB6 PB7): %s\r\n", oled_fault ? "NO responde (reintenta cada 1 s)" : "conectada");
 		uart_Print(msg);
 		snprintf(msg, sizeof msg, "Tira: %s, brillo %d %%   Modo: %s   Fuente: %s\r\n", led_enabled ? "on" : "off", bright_pct,
-		         (mode == MODE_FORCE) ? "force" : (mode == MODE_GAME) ? "game" : (mode == MODE_SIGNAL) ? "signal" : "fft", source_names[source]);
+		         (mode == MODE_FORCE) ? "force" : (mode == MODE_GAME) ? "game" : (mode == MODE_SIGNAL) ? "signal" : (mode == MODE_FFT) ? "fft" : "menu",
+		         source_names[source]);
 		uart_Print(msg);
 		snprintf(msg, sizeof msg, "Fuerza: %u %%   Maximo: %u %%   Repeticiones: %u\r\n", (unsigned) (force_pct + 0.5f),
 		         (unsigned) (peak_pct + 0.5f), reps);
@@ -1880,12 +2169,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			uart_Print(msg);
 		}
 		else if ((strcmp(arg, "rest") == 0) || (strcmp(arg, "max") == 0)) {
-			cal_mode = (strcmp(arg, "rest") == 0) ? CAL_REST : CAL_MAX;
-			cal_end = HAL_GetTick() + CAL_MS; //3 s desde ahora
-			cal_acc = 0.0f;
-			cal_count = 0;
-			cal_peak = 0.0f;
-			uart_Print((cal_mode == CAL_REST) ? "cal rest: quede relajada 3 s...\r\n" : "cal max: apriete lo mas fuerte que pueda 3 s...\r\n");
+			cal_Start((strcmp(arg, "rest") == 0) ? CAL_REST : CAL_MAX);
 		}
 		else {
 			uart_Print("uso: cal | cal rest | cal max\r\n");
@@ -1906,6 +2190,25 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		else {
 			uart_Print("uso: band LO HI   (Hz, por ejemplo band 20 450)\r\n");
 		}
+	}
+	else if (strcmp(word, "joy") == 0) { //Joystick
+		if (strcmp(arg, "swap") == 0) {
+			joy_swap = (uint8_t) !joy_swap;
+		}
+		else if (strcmp(arg, "invx") == 0) {
+			joy_inv_x = (uint8_t) !joy_inv_x;
+		}
+		else if (strcmp(arg, "invy") == 0) {
+			joy_inv_y = (uint8_t) !joy_inv_y;
+		}
+		else if (n == 2) {
+			uart_Print("uso: joy | joy swap | joy invx | joy invy\r\n");
+		}
+		snprintf(msg, sizeof msg, "joy: VRX %u (%lu mV)  VRY %u (%lu mV)  dir %s  swap %u invx %u invy %u  pulsaciones %lu\r\n",
+		         joy_x, (unsigned long) (joy_x * ADC_MV + 0.5f), joy_y, (unsigned long) (joy_y * ADC_MV + 0.5f),
+		         (joy_last == JOY_UP) ? "arriba" : (joy_last == JOY_DOWN) ? "abajo" : (joy_last == JOY_LEFT) ? "izq" : (joy_last == JOY_RIGHT) ? "der" : "centro",
+		         joy_swap, joy_inv_x, joy_inv_y, (unsigned long) btn_presses);
+		uart_Print(msg);
 	}
 	else if (strcmp(word, "zoom") == 0) { //Zoom vertical del modo senal
 		if ((n == 2) && (sscanf(arg, "%u", &v) == 1) && ((v == 1) || (v == 2) || (v == 4))) {
@@ -1940,6 +2243,11 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			game_Start(); //Cada vez que se entra al juego empieza una sesion
 			uart_Print("mode: game (sesion nueva)\r\n");
 		}
+		else if (strcmp(arg, "menu") == 0) {
+			menu_sel = menu_ItemOf(mode);
+			mode = MODE_MENU;
+			uart_Print("mode: menu\r\n");
+		}
 		else if (strcmp(arg, "signal") == 0) {
 			mode = MODE_SIGNAL;
 			uart_Print("mode: signal (senal de PA0, 0.53 s en pantalla)\r\n");
@@ -1949,7 +2257,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			uart_Print("mode: fft (espectro de 0 a 480 Hz)\r\n");
 		}
 		else {
-			uart_Print("uso: mode force|game|signal|fft\r\n");
+			uart_Print("uso: mode menu|force|game|signal|fft\r\n");
 		}
 	}
 	else if (strcmp(word, "sim") == 0) { //Fuente simulada
@@ -2161,6 +2469,33 @@ void init_GPIO(void){
 	HAL_GPIO_Init(GPIOA, &gpio); //[Puntero: &gpio = le paso la direccion de gpio, no una copia]
 
 	/*
+	PA1 = ADC1_IN1 (VRX) y PA4 = ADC1_IN4 (VRY) del joystick: modo analogico, sin pull
+	*/
+	gpio.Pin = GPIO_PIN_1 | GPIO_PIN_4;
+	gpio.Mode = GPIO_MODE_ANALOG; //Directo al ADC
+	gpio.Pull = GPIO_NOPULL;
+	HAL_GPIO_Init(GPIOA, &gpio); //[Puntero: &gpio = le paso la direccion de gpio, no una copia]
+
+	/*
+	PB0 = SW del joystick (EXTI0) y PC13 = B1 de la Nucleo (EXTI13): entrada con interrupcion en
+	el flanco de bajada (el boton cierra a GND). PB0 lleva pull-up interna ademas de la de 10 kohm
+	del filtro RC (asi funciona aunque el filtro no este puesto); B1 ya trae la suya en la placa
+	*/
+	__HAL_RCC_GPIOC_CLK_ENABLE(); //Puerto C (B1)
+	__HAL_RCC_SYSCFG_CLK_ENABLE(); //Los registros EXTICR que conectan cada pin con su linea EXTI estan en el SYSCFG
+	gpio.Pin = GPIO_PIN_0;
+	gpio.Mode = GPIO_MODE_IT_FALLING; //Entrada + EXTI0 en flanco de bajada
+	gpio.Pull = GPIO_PULLUP; //En reposo en 1
+	HAL_GPIO_Init(GPIOB, &gpio); //SYSCFG->EXTICR1: EXTI0 = puerto B [Puntero: &gpio = le paso la direccion de gpio, no una copia]
+	gpio.Pin = GPIO_PIN_13;
+	gpio.Pull = GPIO_NOPULL; //La placa ya tiene la pull-up de B1
+	HAL_GPIO_Init(GPIOC, &gpio); //SYSCFG->EXTICR4: EXTI13 = puerto C [Puntero: &gpio = le paso la direccion de gpio, no una copia]
+	HAL_NVIC_SetPriority(EXTI0_IRQn, 2, 0); //[Interrupcion: prioridad de la interrupcion en el NVIC]
+	HAL_NVIC_EnableIRQ(EXTI0_IRQn); //[Interrupcion: activa la interrupcion en el NVIC]
+	HAL_NVIC_SetPriority(EXTI15_10_IRQn, 2, 0); //[Interrupcion: prioridad de la interrupcion en el NVIC]
+	HAL_NVIC_EnableIRQ(EXTI15_10_IRQn); //[Interrupcion: activa la interrupcion en el NVIC]
+
+	/*
 	SPI1_MOSI en PA7, AF05. SCK (PA5) y MISO (PA6) no se sacan: solo se necesita el MOSI
 	*/
 	gpio.Pin = GPIO_PIN_7;
@@ -2339,8 +2674,9 @@ void init_SPI1(void){
 	HAL_NVIC_EnableIRQ(SPI1_IRQn); //[Interrupcion: activa la interrupcion en el NVIC]
 }
 
-/* ADC1 en PA0 (canal 0), 12 bits, una conversion por cada disparo del TIM2 (TRGO).
- * DMA2 stream 0 canal 0 en modo circular: llena adc_buf[512] una y otra vez y avisa en la
+/* ADC1, 12 bits, secuencia de 3 canales (modo scan) por cada disparo del TIM2 (TRGO):
+ *   rango 1 = canal 0 (PA0, EMG), rango 2 = canal 1 (PA1, VRX), rango 3 = canal 4 (PA4, VRY).
+ * DMA2 stream 0 canal 0 en modo circular: llena adc_buf[1536] una y otra vez y avisa en la
  * mitad (HAL_ADC_ConvHalfCpltCallback) y al final (HAL_ADC_ConvCpltCallback) */
 void init_ADC1(void){
 	ADC_ChannelConfTypeDef ch = {0}; //Ficha del canal
@@ -2352,23 +2688,33 @@ void init_ADC1(void){
 	hadc1.Instance = ADC1; //Esta ficha es del ADC1
 	hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4; //APB2 100 MHz / 4 = 25 MHz (maximo 36 MHz)
 	hadc1.Init.Resolution = ADC_RESOLUTION_12B; //0 a 4095
-	hadc1.Init.ScanConvMode = DISABLE; //Un solo canal
+	hadc1.Init.ScanConvMode = ENABLE; //Varios canales seguidos en cada disparo
 	hadc1.Init.ContinuousConvMode = DISABLE; //No convierte solo: espera cada disparo del TIM2
 	hadc1.Init.DiscontinuousConvMode = DISABLE;
 	hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_RISING; //Arranca con el flanco de subida del disparo
 	hadc1.Init.ExternalTrigConv = ADC_EXTERNALTRIGCONV_T2_TRGO; //El disparo es el TRGO del TIM2
 	hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT; //El resultado en los 12 bits de abajo
-	hadc1.Init.NbrOfConversion = 1; //Una conversion por disparo
+	hadc1.Init.NbrOfConversion = ADC_CH; //3 conversiones por disparo: EMG, VRX, VRY
 	hadc1.Init.DMAContinuousRequests = ENABLE; //El DMA sigue pidiendo datos despues de llenar el buffer (circular)
-	hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV; //Fin de conversion despues de cada una
+	hadc1.Init.EOCSelection = ADC_EOC_SEQ_CONV; //Fin de conversion al terminar la secuencia
 	if (HAL_ADC_Init(&hadc1) != HAL_OK) { //[Puntero: &hadc1 = le paso la direccion de hadc1, no una copia]
 		Error_Handler();
 	}
 
-	// Configurando el canal
-	ch.Channel = ADC_CHANNEL_0; //PA0
-	ch.Rank = 1; //Primero (y unico) en la secuencia
+	// Configurando los canales de la secuencia
+	ch.Channel = ADC_CHANNEL_0; //PA0: EMG
+	ch.Rank = 1; //Primero en la secuencia
 	ch.SamplingTime = ADC_SAMPLETIME_84CYCLES; //84 ciclos de 40 ns = 3.4 us cargando: alcanza con los ~11 kohm del adaptador
+	if (HAL_ADC_ConfigChannel(&hadc1, &ch) != HAL_OK) { //[Puntero: &hadc1, &ch = le paso las direcciones, no copias]
+		Error_Handler();
+	}
+	ch.Channel = ADC_CHANNEL_1; //PA1: VRX del joystick
+	ch.Rank = 2; //Segundo
+	if (HAL_ADC_ConfigChannel(&hadc1, &ch) != HAL_OK) { //[Puntero: &hadc1, &ch = le paso las direcciones, no copias]
+		Error_Handler();
+	}
+	ch.Channel = ADC_CHANNEL_4; //PA4: VRY del joystick
+	ch.Rank = 3; //Tercero
 	if (HAL_ADC_ConfigChannel(&hadc1, &ch) != HAL_OK) { //[Puntero: &hadc1, &ch = le paso las direcciones, no copias]
 		Error_Handler();
 	}
@@ -2396,7 +2742,7 @@ void init_ADC1(void){
 	HAL_NVIC_EnableIRQ(ADC_IRQn); //[Interrupcion: activa la interrupcion en el NVIC]
 
 	// Arrancando: el ADC queda esperando el primer disparo del TIM2
-	if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *) adc_buf, 2 * ADC_HALF) != HAL_OK) { //512 muestras por vuelta [Puntero: (uint32_t *) adc_buf = la direccion del buffer, la HAL la pide con ese tipo | Interrupcion: el DMA avisa con interrupciones]
+	if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *) adc_buf, 2 * ADC_HALF * ADC_CH) != HAL_OK) { //512 tripletas (1536 valores) por vuelta [Puntero: (uint32_t *) adc_buf = la direccion del buffer, la HAL la pide con ese tipo | Interrupcion: el DMA avisa con interrupciones]
 		Error_Handler();
 	}
 }
@@ -2480,6 +2826,16 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim){ //[Puntero: htim es
 	}
 	else if (htim->Instance == TIM4) { //Sono el TIM4 (250 ms) [Puntero: htim->Instance: "->" lee el campo Instance en la direccion que guarda htim | Interrupcion: dentro de la interrupcion]
 		blink_flag = 1; //Levanta la bandera: toca cambiar el LED [Interrupcion: dentro de la interrupcion]
+	}
+}
+
+/* Flanco de bajada en el SW (PB0) o en B1 (PC13): solo se anota cual fue y cuando. Los rebotes
+ * que lleguen mientras tanto se ignoran; get_next_event() confirma la pulsacion 30 ms despues */
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){ //[Callback de interrupcion: la llama la HAL cuando hay un flanco en un pin con EXTI]
+	if (((GPIO_Pin == GPIO_PIN_0) || (GPIO_Pin == GPIO_PIN_13)) && (btn_pending == 0)) { //Uno de los botones y no habia otro esperando [Interrupcion: dentro de la interrupcion]
+		btn_pin = GPIO_Pin; //Cual fue [Interrupcion: dentro de la interrupcion]
+		btn_tick = HAL_GetTick(); //Cuando [Interrupcion: dentro de la interrupcion]
+		btn_pending = 1; //Levanta la bandera: en 30 ms se confirma [Interrupcion: dentro de la interrupcion]
 	}
 }
 

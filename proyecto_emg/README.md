@@ -17,7 +17,10 @@ Electromiógrafo de superficie (sEMG) con la Nucleo-F411RE a 100 MHz y librería
 | Terminal | — | PA2 / PA3 | USART2 por el USB del ST-Link |
 | EMG | nodo del adaptador de nivel | PA0 (A0) | ADC1_IN0, TIM2 a 3840 Hz, DMA2 stream 0 |
 | | tierra del circuito analógico | GND | **un solo cable** al bus de tierra |
-| *Reservado:* pulsador | — | PB4 (D5) | EXTI4 |
+| Joystick | VCC / GND | **3V3** (no 5 V) / GND | el ADC solo mide hasta 3,3 V |
+| | VRX / VRY | PA1 (A1) / PA4 (A2) | ADC1 canales 1 y 4 (scan con el EMG) |
+| | SW | PB0 (A3) | EXTI0, con filtro RC (abajo) |
+| Botón azul B1 | — | PC13 | EXTI13, hace lo mismo que el SW |
 | *Reservado:* servo | señal | PA6 | TIM3_CH1, 50 Hz (si alcanza) |
 
 ## Relojes y timers
@@ -48,6 +51,31 @@ La FFT del osciloscopio mostró la energía del EMG entre ~20 y ~450 Hz (más al
 
 Verificado en el computador con señales conocidas: FFT contra DFT directa (error 5×10⁻⁵); seno de 100 Hz → RMS correcto (227,3 contra 227,9 mV); los armónicos de 120 y 240 Hz no cambian el RMS con el notch; una onda de 3 Hz de 285 mV deja solo 6 mV en la banda; la frecuencia mediana del ruido blanco da 236,6 Hz (centro de la banda).
 
+## Joystick y menú
+
+- El ADC1 trabaja en **modo scan de 3 canales**: cada disparo del TIM2 convierte EMG (PA0) → VRX (PA1) → VRY (PA4). Los tres a 3840 Hz; el DMA los guarda intercalados en `adc_buf[1536]`.
+- Cada 66,7 ms se promedian las 256 lecturas de cada eje. Por debajo de 1000 cuentas o por encima de 3000 cuenta como movido; en medio es zona muerta. Un movimiento = un paso; sostenido repite cada 0,2 s después de 0,4 s.
+- **SW (o B1)**: en el menú oprime el botón seleccionado; en cualquier otro modo abre el menú. En el modo señal, arriba/abajo cambian el zoom.
+- Menú: FUERZA, JUEGO (sesión nueva), SEÑAL, FFT, CAL 0 % (cal rest) y CAL 100 % (cal max).
+
+**Filtro del botón SW** (el mismo de Sara), más una confirmación por software a los 30 ms:
+
+```
+3V3 --[10 kΩ]--+-- SW del joystick (al oprimir une este punto con GND)
+               |
+            [1 kΩ]
+               |
+               +-- PB0
+               |
+            [100 nF]
+               |
+GND -----------+
+```
+
+Al soltar, el condensador se carga por 10 k + 1 k (τ ≈ 1,1 ms) y los rebotes no alcanzan al pin. El EXTI solo anota la hora del flanco; 30 ms después la FSM lee el pin y, si sigue en 0, es una pulsación de verdad.
+
+Si el joystick quedó girado en la protoboard: `joy swap`, `joy invx`, `joy invy`.
+
 ## Para que la pantalla no se vuelva a pausar
 
 En el examen el resultado de cada envío a la OLED se ignoraba y la pantalla compartía el I2C1 con el MPU6050: si un mensaje fallaba, los siguientes también, y la pantalla se congelaba. Ahora:
@@ -66,7 +94,9 @@ El comando `oled` muestra cuadros enviados, errores, recuperaciones y watchdogs.
 |---|---|---|
 | General | `help` | Lista de comandos |
 | | `info` | Relojes, pantalla, tira, modo y fuerza |
-| | `mode force\|game\|signal\|fft` | Qué muestra la pantalla |
+| | `mode menu\|force\|game\|signal\|fft` | Qué muestra la pantalla |
+| Joystick | `joy` | VRX, VRY (cuentas y mV), dirección, pulsaciones |
+| | `joy swap\|invx\|invy` | Cambia los ejes o los invierte |
 | | `zoom 1\|2\|4` | Zoom vertical del modo `signal` (2 y 4 amplían alrededor del nivel DC) |
 | EMG | `emg` | RMS de la banda, fuerza, frecuencia mediana, DC, mín/máx, saturación |
 | | `cal` / `cal rest` / `cal max` | Ver calibración / 3 s relajada (0 %) / 3 s apretando al máximo (100 %) |
@@ -102,7 +132,7 @@ El comando `oled` muestra cuadros enviados, errores, recuperaciones y watchdogs.
 
 | Archivo | Contenido |
 |---|---|
-| `Core/Src/main.c` | FSM, ADC + FFT + fuerza, simulación, juego, pantallas, comandos, inicialización y callbacks |
+| `Core/Src/main.c` | FSM, ADC (EMG + joystick) + FFT + fuerza, menú, simulación, juego, pantallas, comandos, inicialización y callbacks |
 | `Core/Src/stm32f4xx_it.c` | Vectores de interrupción |
 | `Core/Src/oled.c` + `font5x7.c` | Driver de la OLED (framebuffer de 1024 bytes, manejo de errores) y la fuente |
 | `Core/Src/ws2812.c` | Driver de la tira (cada bit del LED = un byte de SPI) |
