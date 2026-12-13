@@ -55,8 +55,59 @@ Verificado en el computador con señales conocidas: FFT contra DFT directa (erro
 
 - El ADC1 trabaja en **modo scan de 3 canales**: cada disparo del TIM2 convierte EMG (PA0) → VRX (PA1) → VRY (PA4). Los tres a 3840 Hz; el DMA los guarda intercalados en `adc_buf[1536]`.
 - Cada 66,7 ms se promedian las 256 lecturas de cada eje. Por debajo de 1000 cuentas o por encima de 3000 cuenta como movido; en medio es zona muerta. Un movimiento = un paso; sostenido repite cada 0,2 s después de 0,4 s.
-- **SW (o B1)**: en el menú oprime el botón seleccionado; en cualquier otro modo abre el menú. En el modo señal, arriba/abajo cambian el zoom.
-- Menú: FUERZA, JUEGO (sesión nueva), SEÑAL, FFT, CAL 0 % (cal rest) y CAL 100 % (cal max).
+- **El programa arranca siempre en el menú.**
+- **SW (o B1)**: en el menú oprime el botón seleccionado; en cualquier otro modo vuelve al menú. En el modo señal, arriba/abajo cambian el zoom.
+- Menú (2 × 4): FUERZA, JUEGO, SEÑAL, FFT, CAL 0 % (cal rest), CAL 100 % (RECORD o PERSONAL), RANKING y DEMO (simulación sin electrodos, sí/no).
+- **FUERZA** y **JUEGO** piden primero el nivel (arriba/abajo, botón para arrancar):
+  - Juego: nivel 1 a 5 (zona de 30 % a 14 %).
+  - Prueba de fuerza: nivel 1 = 3 repeticiones, 2 = 5, 3 = 10. En esa misma pantalla, **izquierda/derecha** escoge con qué se compara la fuerza: `< vs PERSONAL >` o `< vs RECORD >` (si ya hay récord). La pantalla de fuerza lo muestra a la derecha (`vs PERSONAL` / `vs RECORD`) en vez de las repeticiones; durante la prueba las repeticiones van en el título (`PRUEBA N1 2/3`).
+
+## Calibración (CAL 0 % y CAL 100 %)
+
+El micro mide la señal en **mV RMS** (qué tan grande es en la banda de 20–450 Hz). Para pasarla a % necesita dos referencias: el RMS en reposo (0 %) y el RMS apretando al máximo (100 %). Después: `fuerza % = (RMS − reposo) / (máximo − reposo) × 100`.
+
+Cada calibración tiene su pantalla en 4 pasos:
+
+1. **PREPARADO** (1 s) y **LISTO** (1 s): todavía no mide.
+2. **RELAJA** o **APRIETA!** contando **1, 2, 3**: son los 3 s en que mide. En reposo promedia; en máximo guarda el valor más alto.
+3. **LISTO!** con el valor guardado (o **REPITE** si en CAL 100 % la señal no subió al menos 1,5 veces el reposo). A los 2,5 s vuelve al menú.
+
+Oprimir el botón durante la cuenta la cancela sin cambiar nada. La calibración se guarda en la flash.
+
+### Dos clases de 100 %
+
+**CAL 100 %** primero pregunta cuál 100 % usar (el joystick cambia de botón y el botón arranca; debajo de cada uno se ve su valor en mV):
+
+| | Qué es el 100 % | Al medir |
+|---|---|---|
+| **RECORD** | El máximo que se ha medido hasta ahora (de quien sea) | Si lo supera: **NUEVO!** y ese es el récord nuevo. Si no: muestra a qué **%** del récord llegó (`hoy 82 de 280 mV`) y el récord no cambia |
+| **PERSONAL** | La fuerza de hoy de quien esté conectado | Lo que apriete pasa a ser su 100 %. Si de paso supera el récord, el récord también sube |
+
+Se guardan los dos valores. **La fuerza (pantalla y LEDs) siempre arranca contra el PERSONAL**: al prender la placa y cada vez que se vuelve al menú. El RECORD solo se usa dentro de la prueba de fuerza si se escoge ahí (`< vs RECORD >`); medir el récord no cambia esto, solo sube el récord si se supera. La pantalla de fuerza dice `vs RECORD` o `vs PERSONAL`. Al pasar de la versión anterior de la flash, el máximo que estaba guardado queda como personal y como récord.
+
+## Prueba de fuerza y ranking
+
+1. La persona contrae y relaja las repeticiones del nivel (la pantalla dice `PRUEBA N1 2/3`).
+2. Al terminar la última y relajar: **TU MÁXIMO** en % y en mV RMS.
+3. Botón → escribir el nombre, **hasta 5 letras estilo arcade**: arriba/abajo cambian la letra (vacío, A–Z, 0–9), izquierda/derecha cambian de lugar, el botón confirma. El nombre arranca en `_____`: cada `_` es un lugar **sin letra**, así que se pueden poner nombres de 1 a 5 letras (los vacíos de los lados se recortan).
+   - Después de la quinta letra hay un **cuadrito con X**: oprimir ahí **cancela** y la prueba no se guarda, como si no se hubiera hecho (vuelve al menú).
+   - Si el nombre **ya está en el ranking**, no se repite: si esta vez hizo más fuerza se actualiza su marca (**"nuevo record!"**); si no, queda la anterior (**"tu record sigue"**).
+4. Se muestra el **ranking** de la prueba con el nuevo resaltado (o "no entraste al top 5"). Izquierda/derecha cambia al otro ranking.
+
+### Dos rankings
+
+| | Ordena por | Quién entra |
+|---|---|---|
+| **MÁXIMO** | mV RMS: quién tiene más fuerza (medida absoluta) | Toda prueba |
+| **PERSONAL** | % de su propio 100 %: qué tanto se supera cada quien | Solo las pruebas `vs PERSONAL` |
+
+- El % de la prueba se calcula sin el tope de 100: si alguien supera su 100 % sale, por ejemplo, **116 %**.
+- Para que el ranking personal sea justo, **cada persona hace su CAL 100 % PERSONAL antes de su prueba**. Si no, su % queda contra el 100 % de la persona anterior.
+- La regla del mismo nombre aplica en cada ranking por separado.
+
+El ranking MÁXIMO usa **mV RMS** porque el % depende de la calibración; los mV son la medida absoluta de la señal con el mismo montaje.
+
+**Ranking y calibración se guardan en la flash** (sector 7, `0x08060000`), así que no se pierden al resetear. El linker (`stm32f411xe_flash.ld`) se recortó a 384 KB para que el programa nunca llegue a ese sector. Guardar borra el sector (~1 s) y escribe 152 bytes con registros (`FLASH->KEYR`, `CR`, `SR`). Una suma de verificación descarta datos dañados.
 
 **Filtro del botón SW** (el mismo de Sara), más una confirmación por software a los 30 ms:
 
@@ -95,16 +146,22 @@ El comando `oled` muestra cuadros enviados, errores, recuperaciones y watchdogs.
 | General | `help` | Lista de comandos |
 | | `info` | Relojes, pantalla, tira, modo y fuerza |
 | | `mode menu\|force\|game\|signal\|fft` | Qué muestra la pantalla |
+| Prueba y ranking | `test 1..3` | Prueba de fuerza de 3, 5 o 10 repeticiones |
+| | `rank` / `rank clear [max\|personal]` | Ver los dos rankings / borrar los dos o solo uno (también de la flash; la calibración no se toca) |
 | Joystick | `joy` | VRX, VRY (cuentas y mV), dirección, pulsaciones |
 | | `joy swap\|invx\|invy` | Cambia los ejes o los invierte |
 | | `zoom 1\|2\|4` | Zoom vertical del modo `signal` (2 y 4 amplían alrededor del nivel DC) |
 | EMG | `emg` | RMS de la banda, fuerza, frecuencia mediana, DC, mín/máx, saturación |
-| | `cal` / `cal rest` / `cal max` | Ver calibración / 3 s relajada (0 %) / 3 s apretando al máximo (100 %) |
+| | `cal` / `cal rest` | Ver calibración (reposo, personal, récord y cuál se usa) / 3 s relajada (0 %) |
+| | `cal max` / `cal record` | 3 s apretando: 100 % PERSONAL / 100 % RECORD (solo sube si se supera) |
+| | `cal usar record\|personal` / `cal record reset` | Cambia el 100 % sin medir, hasta volver al menú / borra el récord |
+| | `cal set REPOSO MAXIMO [RECORD]` | Escribe la calibración a mano en mV RMS y la guarda (por si se borra la flash). Ej.: `cal set 15 545` |
 | | `band LO HI` | Banda en Hz para la fuerza (por defecto 20 450) |
 | | `notch on\|off` | Saltar 60 Hz, sus armónicos y sus vecinos |
 | | `emg capture` | Guarda la siguiente ventana (512 muestras) |
 | | `emg dump` | Manda la captura: `muestra,cuentas,mV` |
 | | `fft dump` | Manda el espectro de la captura: `Hz,uV RMS` |
+| | `fft picos` | Los picos marcados en la pantalla (Hz y dB) |
 | Simulación | `sim off` | Vuelve a la señal del EMG |
 | | `sim wave` | Sube y baja sola (6 s) |
 | | `sim bot` | En el juego sigue la zona como un paciente |
@@ -124,7 +181,7 @@ El comando `oled` muestra cuadros enviados, errores, recuperaciones y watchdogs.
 - La esquina superior derecha dice **EMG** (señal real), **SAT** (la señal tocó 0 o 3,3 V: girar el trimmer) o **SIM** (simulación). Durante la calibración el título muestra `CAL REPOSO 3…` o `CAL APRIETA 3…`.
 - `mode force`: fuerza en % (grande), barra de 20 cuadritos (5 % cada uno), flechita debajo que sigue la fuerza, rayita encima en el máximo de la sesión, repeticiones.
 - `mode signal`: la señal de PA0 como un osciloscopio pequeño (0,53 s en pantalla). Cada columna es una raya del mínimo al máximo de 16 muestras. Con `zoom 1` va de 0 a 3,3 V; con `zoom 2` o `zoom 4` se amplía alrededor del nivel DC. Arriba: RMS de la banda y nivel DC.
-- `mode fft`: el espectro de 0 a 480 Hz (64 barras de 7,5 Hz) en escala de 40 dB. Las punteadas verticales marcan la banda de la fuerza (22,5–450 Hz). Arriba: frecuencia mediana y RMS.
+- `mode fft`: el espectro de 0 a 480 Hz (64 barras de 7,5 Hz) en escala de 40 dB. Las punteadas verticales marcan la banda de la fuerza (22,5–450 Hz). Arriba: frecuencia mediana y RMS. Encima de las barras salen los **picos principales** (hasta 3, separados al menos 75 Hz) con su frecuencia en Hz; si el pico está en 60 Hz o un múltiplo, el número va en un **recuadro**: es interferencia de la red eléctrica, no músculo.
 - `mode game`: "mantente en la zona". La zona avanza de derecha a izquierda y la bolita es la fuerza. Se alterna **contraer** y **relajar**. Estrella si en una contracción está ≥ 60 % del tiempo dentro de la zona; 3 seguidas suben de nivel (zona más angosta). 10 contracciones y resumen.
 - Tira: en fuerza es una barra (verde, azul, amarillo, rojo); en el juego, verde = dentro, azul = falta fuerza, rojo = se pasó.
 

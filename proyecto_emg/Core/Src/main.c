@@ -112,6 +112,8 @@
  *        esa banda (en mV).
  *     5. Fuerza en %: (RMS - RMS en reposo) / (RMS maximo - RMS en reposo) x 100. Los dos
  *        valores de referencia salen de la calibracion (cal rest y cal max, 3 s cada una).
+ *        El 100 % puede ser el PERSONAL (la fuerza de hoy de quien este conectado) o el
+ *        RECORD (el maximo que se ha medido hasta ahora).
  *     6. Frecuencia mediana (MF): la frecuencia que parte la potencia de la banda en dos mitades.
  *        Baja cuando el musculo se fatiga: sirve para la terapia.
  *     7. Saturacion: si alguna muestra toca 0 o 4095, la pantalla muestra SAT durante 1 s
@@ -138,10 +140,51 @@
  * - Modo espectro (mode fft): el modulo de la FFT de 0 a 480 Hz (64 bins de 7.5 Hz, 2 pixeles
  *   cada uno) en escala logaritmica de 40 dB. Las rayitas punteadas marcan la banda que se usa
  *   para la fuerza (22.5 a 450 Hz). Arriba: la frecuencia mediana (MF).
- * - Menu (mode menu): 6 botones en la pantalla (FUERZA, JUEGO, SENAL, FFT, CAL 0%, CAL 100%).
- *   El joystick mueve la seleccion (el boton seleccionado se ve relleno) y el SW (o B1) lo
- *   oprime. Desde cualquier otro modo, oprimir el SW abre el menu. En el modo senal, arriba y
- *   abajo cambian el zoom.
+ * - Menu (mode menu): es la pantalla de inicio. 8 botones: FUERZA, JUEGO, SENAL, FFT, CAL 0%,
+ *   CAL 100%, RANKING y DEMO. El joystick mueve la seleccion (el boton seleccionado se ve
+ *   relleno) y el SW (o B1) lo oprime. Desde cualquier otro modo, oprimir el SW vuelve al menu.
+ *   En el modo senal, arriba y abajo cambian el zoom.
+ * - Calibracion (CAL 0% y CAL 100%) con su propia pantalla, en 4 pasos:
+ *     PREPARADO (1 s) -> LISTO (1 s) -> RELAJA o APRIETA! contando 1, 2, 3 (los 3 s en que se
+ *     mide; antes no se mide nada) -> LISTO! con el valor guardado (2.5 s y vuelve al menu).
+ *     Oprimir el boton durante la cuenta la cancela sin cambiar nada.
+ *   CAL 100% primero pregunta cual 100 % (izquierda/derecha y oprime):
+ *     RECORD: el 100 % es el maximo que se ha medido hasta ahora. Se aprieta para ver si se
+ *             supera: si si, "NUEVO!" y ese es el maximo nuevo; si no, muestra a que % del
+ *             maximo llego y el maximo sigue igual.
+ *     PERSONAL: el 100 % es lo que apriete ahora la persona (su fuerza de hoy). Si de paso
+ *             supera el record, el record tambien sube.
+ *   Se guardan los dos (personal y record). La fuerza (pantalla y LEDs) SIEMPRE arranca contra
+ *   el PERSONAL: al prender la placa y cada vez que se vuelve al menu. El RECORD solo se usa
+ *   dentro de la prueba de fuerza si se escoge ahi ("< vs RECORD >"). Medir el record no
+ *   cambia esto: solo sube el record si se supera.
+ * - FUERZA y JUEGO primero piden el nivel (arriba/abajo lo cambian, el boton arranca):
+ *     Juego: nivel 1 a 5 (zona de 30 % a 14 % de ancho).
+ *     Prueba de fuerza: nivel 1 = 3 repeticiones, 2 = 5, 3 = 10. Ahi mismo izquierda/derecha
+ *     escoge con que se compara la fuerza: con el PERSONAL o con el RECORD (si ya hay record).
+ *     La pantalla de fuerza muestra "vs PERSONAL" o "vs RECORD".
+ * - Prueba de fuerza: la persona contrae y relaja N veces. Se guarda su maximo (en % y en mV
+ *   RMS de la banda). Al terminar se muestra el resultado, se escribe el nombre (hasta 5 letras,
+ *   estilo arcade: arriba/abajo cambia la letra, izquierda/derecha cambia de lugar, el boton
+ *   confirma) y se muestra el ranking de los 5 mejores. Despues de la quinta letra hay un
+ *   cuadrito con una X: oprimir ahi cancela y la prueba no se guarda (como si no se hubiera hecho).
+ *   El nombre arranca en 5 rayitas "_": cada rayita es un lugar SIN letra. Solo quedan las
+ *   letras que se cambien (nombres de 1 a 5 letras); los espacios de los lados se recortan.
+ *   Si el nombre ya esta en el ranking, no se repite: si esta vez hizo mas fuerza se actualiza
+ *   su marca ("nuevo record!"), si no, se queda la anterior ("tu record sigue").
+ *   Hay DOS rankings (en la pantalla izquierda/derecha cambia de uno al otro):
+ *     MAXIMO: quien tiene mas fuerza, ordenado por mV RMS (la medida absoluta de la senal).
+ *             Entra toda prueba.
+ *     PERSONAL: que tanto se supera cada quien, ordenado por % de su propio 100 % personal
+ *             (sin el tope de 100: si supero su 100 % sale 112 %, por ejemplo). Entran las
+ *             pruebas hechas vs PERSONAL; para que sea justo, cada persona hace antes su
+ *             CAL 100% PERSONAL.
+ * - Ranking y calibracion se guardan en la FLASH (sector 7, 0x08060000), asi no se pierden al
+ *   apagar o resetear. El linker se recorto a 384 KB para que el programa nunca llegue ahi.
+ *   Guardar borra el sector (~1 s, la CPU espera) y escribe 38 palabras de 32 bits. Se hace
+ *   con registros: FLASH->KEYR (desbloquear), CR (SER, SNB, PSIZE, STRT, PG) y SR (BSY).
+ * - DEMO: la fuerza sale de la simulacion (sin electrodos): sigue la zona en el juego y sube y
+ *   baja sola en los demas modos. Sirve para mostrar el proyecto sin tener a nadie conectado.
  * - Joystick: en cada bloque de 66.7 ms se promedian las 256 lecturas de VRX y de VRY (asi el
  *   ruido no mueve nada). Por debajo de 1000 cuentas (~0.8 V) o por encima de 3000 (~2.4 V)
  *   cuenta como movido; en medio es la zona muerta (palanca al centro). Un movimiento = un
@@ -207,7 +250,10 @@
  *
  * Comandos:
  *   help | info | mode menu|force|game|signal|fft | zoom 1|2|4 | joy | joy swap|invx|invy
- *   emg | emg capture | emg dump | fft dump | cal | cal rest | cal max | band LO HI | notch on|off
+ *   test 1..3 | rank | rank clear | rank clear max|personal
+ *   emg | emg capture | emg dump | fft dump | fft picos | band LO HI | notch on|off
+ *   cal | cal rest | cal max | cal record | cal usar record|personal | cal record reset
+ *   cal set REPOSO MAXIMO [RECORD]  (calibracion a mano en mV RMS, por si se borra la flash)
  *   sim off|wave|bot | force 0..100 | peak reset | reps reset
  *   game start | game level 1..5
  *   led on|off | bright 0..100
@@ -246,7 +292,17 @@
 #define JOY_REPEAT_FIRST 6U    //Bloques (de 66.7 ms) sostenido antes de repetir: 0.4 s
 #define JOY_REPEAT_EVERY 3U    //Despues repite cada 3 bloques: 0.2 s
 #define BTN_DEBOUNCE_MS  30U   //Espera para confirmar una pulsacion
-#define MENU_ITEMS       6U    //Botones del menu
+#define MENU_ITEMS       8U    //Botones del menu (2 columnas x 4 filas)
+#define RANK_SIZE        5U    //Puestos del ranking
+#define NAME_LEN         5U    //Letras del nombre
+#define STORE_ADDR       0x08060000UL //Sector 7 de la flash: ranking y calibracion
+#define STORE_MAGIC      0x524B4E33UL //"RKN3": marca que dice que el sector tiene datos validos (con record y dos rankings)
+#define STORE_MAGIC_V2   0x524B4E32UL //"RKN2": version anterior (con record, un ranking, 22 palabras): se recupera al arrancar
+#define STORE_V2_WORDS   22U //Palabras de la version RKN2
+#define STORE_MAGIC_OLD  0x524B4E31UL //"RKN1": version mas vieja (sin record, 20 palabras): se recupera al arrancar
+#define STORE_OLD_WORDS  20U //Palabras de la version RKN1
+#define BOARD_MAX        0U //Ranking MAXIMO: quien tiene mas fuerza (mV RMS). Entra toda prueba
+#define BOARD_PERS       1U //Ranking PERSONAL: % de su propio 100 %. Entran las pruebas vs PERSONAL
 #define BIN_HZ           (FS_HZ / (float) FFT_N) //Resolucion de la FFT: 7.5 Hz por bin
 #define MAINS_BIN        8U    //60 Hz / 7.5 Hz: los armonicos de la red caen en los multiplos de 8
 #define ADC_MV           (3300.0f / 4095.0f) //mV por cuenta del ADC
@@ -257,6 +313,10 @@
 #define SCOPE_DECIM      16U   //Muestras que resume cada columna del modo senal (128 x 16 = 0.53 s)
 #define SPEC_BINS        64U   //Bins que muestra el modo espectro: 0 a 472.5 Hz, 2 pixeles cada uno
 #define SPEC_DB_RANGE    40.0f //Rango del modo espectro en dB (de arriba a abajo)
+#define SPEC_PEAKS       3U    //Picos que se marcan en el modo espectro
+#define PEAK_SEP_BINS    10U   //Separacion minima entre picos marcados (75 Hz): asi las etiquetas no se montan
+#define PEAK_PROM_DB     4.0f  //Un pico secundario debe sobresalir 4 dB de lo que tiene a 3 bins de cada lado
+#define LABEL_ROWS       8     //Filas del modo espectro reservadas para los numeros de los picos
 #define VIEW_TOP         18    //Primera fila de la grafica en los modos senal y espectro (parte azul)
 #define VIEW_BOTTOM      63    //Ultima fila
 
@@ -327,8 +387,53 @@ typedef enum {
 	MODE_GAME, //Juego de rehabilitacion "mantente en la zona"
 	MODE_SIGNAL, //La senal de PA0 en el tiempo (osciloscopio)
 	MODE_FFT, //El espectro de la senal (modulo de la FFT)
-	MODE_MENU //Menu con botones manejado con el joystick
+	MODE_MENU, //Menu con botones manejado con el joystick
+	MODE_LEVEL, //Elegir el nivel antes del juego o de la prueba de fuerza
+	MODE_RESULT, //Resultado de la prueba de fuerza
+	MODE_NAME, //Escribir el nombre (5 letras)
+	MODE_RANK, //Ranking de los 5 mejores
+	MODE_CAL //Calibracion: preparado, listo, cuenta 1-2-3 y resultado
 } Mode_t;
+
+//Pasos de la pantalla de calibracion
+typedef enum {
+	CPH_READY, //"PREPARADO" (1 s, no mide)
+	CPH_SET, //"LISTO" (1 s, no mide)
+	CPH_MEASURE, //"RELAJA" o "APRIETA!" con la cuenta 1, 2, 3 (3 s midiendo)
+	CPH_DONE //"LISTO!" con el resultado (2.5 s y vuelve al menu)
+} CalPhase_t;
+
+//Que nivel se esta eligiendo en MODE_LEVEL
+typedef enum {
+	PICK_GAME, //Nivel del juego (1 a 5)
+	PICK_TEST, //Nivel de la prueba de fuerza (1 a 3)
+	PICK_CAL //Cual 100 %: 1 = RECORD, 2 = PERSONAL
+} Pick_t;
+
+//Un puesto del ranking (12 bytes)
+typedef struct {
+	char name[NAME_LEN + 1]; //Nombre de 5 letras + '\0'
+	uint8_t level; //Nivel de la prueba (1 a 3)
+	uint8_t pct; //Maximo en % de su 100 % (sin el tope de 100: puede pasar si supero su 100 %)
+	uint16_t mv; //Maximo en mV RMS de la banda (con esto se ordena)
+	uint16_t pad; //Relleno: el struct queda de 12 bytes (3 palabras de 32 bits)
+} Rank_t;
+
+//Todo lo que se guarda en la flash (152 bytes = 38 palabras de 32 bits).
+//Las 21 primeras palabras estan en el mismo lugar que en la version RKN2 (y las 19 primeras que en RKN1)
+typedef struct {
+	uint32_t magic; //STORE_MAGIC si hay datos validos
+	uint32_t count; //Puestos ocupados del ranking MAXIMO (0 a 5)
+	Rank_t rank[RANK_SIZE]; //Ranking MAXIMO ordenado por mV, del mejor al peor
+	float cal_rest; //Calibracion: RMS en reposo
+	float cal_max; //Calibracion: RMS maximo PERSONAL
+	float cal_rec; //Calibracion: RMS maximo RECORD (0 = todavia no hay)
+	uint32_t cal_ref; //Cual 100 % se estaba usando al guardar (al arrancar no se usa: siempre es el personal)
+	uint32_t count_pers; //Puestos ocupados del ranking PERSONAL (0 a 5)
+	Rank_t rank_pers[RANK_SIZE]; //Ranking PERSONAL ordenado por %, del mejor al peor
+	uint32_t check; //Suma de las 37 palabras anteriores: si no coincide, los datos estan danados
+} Store_t;
+_Static_assert(sizeof(Store_t) == 152, "Store_t debe medir 152 bytes (38 palabras)"); //El compilador revisa el tamano
 
 //Hacia donde se movio el joystick
 typedef enum {
@@ -351,8 +456,15 @@ typedef enum {
 typedef enum {
 	CAL_NONE, //No se esta calibrando
 	CAL_REST, //Promediando el RMS en reposo
-	CAL_MAX //Buscando el RMS maximo
+	CAL_MAX, //Buscando el RMS maximo: 100 % PERSONAL (la fuerza de hoy)
+	CAL_REC //Buscando el RMS maximo: 100 % RECORD (solo cambia si se supera)
 } Cal_t;
+
+//Cual 100 % se usa para la fuerza en %
+typedef enum {
+	REF_PERS, //El personal (la ultima cal max)
+	REF_REC //El record (el maximo medido hasta ahora)
+} CalRef_t;
 
 //Que se esta mandando por la UART con los comandos de dump
 typedef enum {
@@ -436,7 +548,24 @@ volatile uint16_t btn_pin = 0; //Cual boton fue: GPIO_PIN_0 (SW) o GPIO_PIN_13 (
 volatile uint32_t btn_tick = 0; //Momento (ms) del flanco [Interrupcion: volatile porque la cambia una interrupcion]
 uint32_t btn_presses = 0; //Pulsaciones confirmadas (comando joy)
 uint8_t menu_sel = 0; //Boton seleccionado del menu (0 a 5)
-const char *menu_names[MENU_ITEMS] = {"FUERZA", "JUEGO", "SENAL", "FFT", "CAL 0%", "CAL 100%"}; //Textos de los botones [Puntero: arreglo de punteros: cada uno guarda la direccion de un texto]
+const char *menu_names[MENU_ITEMS] = {"FUERZA", "JUEGO", "SENAL", "FFT", "CAL 0%", "CAL 100%", "RANKING", "DEMO"}; //Textos de los botones [Puntero: arreglo de punteros: cada uno guarda la direccion de un texto]
+
+//Nivel, prueba de fuerza, nombre y ranking
+Pick_t pick_kind = PICK_GAME; //Que se esta eligiendo en MODE_LEVEL
+uint8_t pick_value = 1; //Nivel elegido
+uint8_t test_level = 1; //Nivel de la prueba en curso (1 a 3)
+const uint8_t test_reps[4] = {0, 3, 5, 10}; //Repeticiones de cada nivel de la prueba (el 0 no se usa)
+uint8_t test_active = 0; //1 mientras la prueba de fuerza esta corriendo
+float test_peak_pct = 0.0f; //Maximo de la prueba en %
+float test_peak_mv = 0.0f; //Maximo de la prueba en mV RMS
+char name_buf[NAME_LEN + 1] = "     "; //Nombre que se esta escribiendo. Espacio = lugar sin letra (en pantalla se ve "_")
+uint8_t name_pos = 0; //Letra que se esta cambiando (0 a 4); NAME_LEN = el cuadrito X (cancelar)
+const char name_chars[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"; //Letras que se pueden escoger (la primera es el espacio)
+int8_t rank_new[2] = {-1, -1}; //En cada ranking (BOARD_MAX, BOARD_PERS): puesto que acaba de entrar; -1 = ninguno; -2 = no entro al top 5
+uint8_t rank_note[2] = {0, 0}; //En cada ranking: 0 = nada, 1 = nuevo record (mismo nombre, mejoro), 2 = su record anterior sigue
+uint8_t rank_view = BOARD_MAX; //Ranking que se ve en la pantalla (izquierda/derecha lo cambia)
+uint8_t test_pers = 0; //1: la prueba en curso es vs PERSONAL (entra tambien al ranking personal)
+Store_t store; //Copia en RAM de lo que esta en la flash
 
 //Datos para los modos senal y espectro
 uint16_t scope_min[OLED_WIDTH]; //Muestra mas baja de cada columna (cuentas)
@@ -448,9 +577,18 @@ float spec_top_db = 0.0f; //Techo de la escala del espectro (sigue al bin mas al
 
 //Calibracion
 float cal_rest_mv = 20.0f; //RMS en reposo (0 %). Valor inicial aproximado hasta que se haga cal rest
-float cal_max_mv = 250.0f; //RMS en la contraccion maxima (100 %). Valor inicial hasta cal max
+float cal_max_mv = 250.0f; //El 100 % que se esta usando (el personal o el record; lo pone cal_Apply)
+float cal_pers_mv = 250.0f; //100 % PERSONAL: RMS de la ultima cal max. Valor inicial hasta cal max
+float cal_rec_mv = 0.0f; //100 % RECORD: el RMS maximo medido hasta ahora (0 = todavia no hay)
+CalRef_t cal_ref = REF_PERS; //Cual 100 % se esta usando
+uint8_t cal_new_rec = 0; //1: la ultima calibracion supero el record
 Cal_t cal_mode = CAL_NONE; //Calibracion en curso
-uint32_t cal_end = 0; //Momento (ms) en que termina
+uint32_t cal_end = 0; //Momento (ms) en que termina la medicion
+CalPhase_t cal_phase = CPH_DONE; //Paso de la pantalla de calibracion
+uint32_t cal_phase_end = 0; //Momento (ms) en que termina el paso actual
+Cal_t cal_kind = CAL_REST; //Cual calibracion se esta mostrando (cal_mode vuelve a CAL_NONE al terminar)
+uint8_t cal_ok = 0; //1: la calibracion cambio el valor; 0: no (cal max sin contraccion clara)
+float cal_result_mv = 0.0f; //Valor medido (para mostrarlo en el paso LISTO!)
 float cal_acc = 0.0f; //Suma de RMS (cal rest)
 uint16_t cal_count = 0; //Ventanas sumadas (cal rest)
 float cal_peak = 0.0f; //RMS mas alto visto (cal max)
@@ -493,7 +631,7 @@ uint32_t oled_recoveries = 0; //Recuperaciones que salieron bien (comando oled)
 uint32_t oled_watchdogs = 0; //Veces que salto el watchdog del cuadro (comando oled)
 
 //Estado de la aplicacion
-Mode_t mode = MODE_FORCE; //Modo de la pantalla: arranca en el medidor de fuerza
+Mode_t mode = MODE_MENU; //Modo de la pantalla: siempre arranca en el menu
 Source_t source = SRC_EMG; //De donde sale la fuerza: al arrancar, de la senal real
 float manual_pct = 0.0f; //Valor del comando force
 float force_raw = 0.0f; //Fuerza que llega en cada tick (sin suavizar), en %
@@ -556,14 +694,32 @@ void draw_Game(void); //Pantalla del juego
 void draw_GameOver(void); //Resumen de la sesion del juego
 void draw_Signal(void); //Modo senal: osciloscopio
 void draw_Spectrum(void); //Modo espectro: modulo de la FFT
+uint8_t spec_FindPeaks(uint8_t *out); //Busca los picos principales del espectro [Puntero: out guarda la direccion donde se escriben los bins]
 void joy_Update(const uint16_t *src); //Promedia VRX y VRY del bloque y convierte la palanca en pasos del menu [Puntero: src guarda la direccion de la primera tripleta]
 int8_t joy_Axis(uint16_t value, uint8_t invert); //Una lectura a -1, 0 o +1
 void ui_Move(Joy_t dir); //Lo que hace un movimiento del joystick segun el modo
 void ui_Press(void); //Lo que hace una pulsacion segun el modo
 void menu_Select(uint8_t item); //Ejecuta el boton item del menu
 uint8_t menu_ItemOf(Mode_t m); //Boton del menu que corresponde a un modo
-void cal_Start(Cal_t which); //Arranca cal rest o cal max (3 s)
+void cal_Start(Cal_t which); //Arranca la pantalla de calibracion (preparado, listo, 1-2-3)
+void cal_Apply(void); //Pone en cal_max_mv el 100 % que se esta usando (personal o record)
+void draw_CalPick(void); //Elegir el 100 %: RECORD o PERSONAL
+void cal_Tick(void); //Avanza los pasos de la pantalla de calibracion (cada 20 ms)
+void draw_Cal(void); //Pantalla de calibracion
 void draw_Menu(void); //Pantalla del menu
+void draw_Level(void); //Elegir nivel
+void draw_Result(void); //Resultado de la prueba de fuerza
+void draw_Name(void); //Escribir el nombre
+void draw_Rank(void); //Ranking
+void test_Start(uint8_t level); //Arranca la prueba de fuerza
+void test_Tick(void); //Lleva el maximo y revisa si ya termino (cada 20 ms)
+void rank_Insert(void); //Mete el resultado en el ranking y guarda
+void rank_Print(void); //Los dos rankings por la terminal
+uint8_t rank_Better(const Rank_t *a, const Rank_t *b, uint8_t by_pct); //1 si a va antes que b [Puntero: a y b guardan direcciones de puestos]
+int8_t rank_Put(Rank_t *list, uint32_t *count, const Rank_t *r, uint8_t by_pct, uint8_t *note); //Mete un puesto en un ranking [Puntero: list, count, r y note guardan direcciones]
+void store_Load(void); //Lee el ranking y la calibracion de la flash al arrancar
+void store_Save(void); //Borra el sector 7 y escribe el ranking y la calibracion
+uint32_t store_Sum(const uint32_t *w, uint8_t n); //Suma de verificacion de n palabras [Puntero: w guarda la direccion de la primera palabra]
 void scope_Push(const uint16_t *src); //Resume 256 muestras nuevas en 16 columnas del modo senal [Puntero: src guarda la direccion de la primera muestra]
 void draw_ArrowUp(int16_t x, int16_t y); //Flechita que apunta hacia arriba con la punta en (x, y)
 int16_t bar_X(float pct); //Columna de la barra que corresponde a un %
@@ -617,6 +773,7 @@ int main(void){
 	ws2812_Init(&hspi1); //La tira queda apagada [Puntero: &hspi1 = le paso la direccion de hspi1, no una copia]
 	ws2812_SetBrightness((uint8_t) ((bright_pct * LED_MAX_LEVEL) / 100)); //Brillo inicial (30 %)
 	game_Start(); //Deja listo el juego por si se cambia de modo
+	store_Load(); //Ranking y calibracion guardados en la flash
 	command_Execute("info"); //Muestra que se encontro
 	uart_Print("type help\r\n> "); //Invita a escribir un comando
 
@@ -883,6 +1040,17 @@ void app_Tick(void){
 	if (mode == MODE_GAME) { //El juego solo avanza cuando se esta mostrando
 		game_Tick();
 	}
+	if (test_active) { //Prueba de fuerza en curso
+		test_Tick();
+	}
+	if (mode == MODE_CAL) { //Pantalla de calibracion: avanza los pasos
+		cal_Tick();
+	}
+	if ((mode == MODE_MENU) && (cal_ref != REF_PERS)) { //En el menu se vuelve al personal (el record era solo para la prueba)
+		cal_ref = REF_PERS;
+		cal_Apply();
+		peak_pct = 0.0f; //Escala nueva
+	}
 
 	frame_count++; //Un tick mas desde el ultimo cuadro
 	if (frame_count >= FRAMES_EVERY) { //Cada 60 ms un cuadro nuevo
@@ -908,7 +1076,8 @@ void force_Update(void){
 		force_raw = 50.0f - 50.0f * cosf(2.0f * 3.14159265f * t); //0 -> 100 -> 0 en 6 s
 	}
 	else if (source == SRC_BOT) { //Hace de paciente
-		target = 50.0f; //Si no hay juego, se queda en la mitad
+		t = (float) (HAL_GetTick() % SIM_PERIOD_MS) / (float) SIM_PERIOD_MS; //Fuera del juego sube y baja como sim wave
+		target = 50.0f - 50.0f * cosf(2.0f * 3.14159265f * t); //(asi la prueba de fuerza cuenta repeticiones en DEMO)
 		if (mode == MODE_GAME) { //En el juego mira la zona un poquito adelante (anticipa)
 			seg = game_SegmentAt(game_scroll + 12); //12 ticks adelante (~0.25 s) [Puntero: seg recibe la direccion del tramo]
 			if (seg != NULL) { //Hay zona ahi
@@ -1145,11 +1314,13 @@ void fft_Compute(float *re, float *im){ //[Puntero: re e im son punteros: guarda
 /* cal_Update: lo llama emg_Process en cada ventana mientras hay una calibracion en curso.
  * cal rest: promedia el RMS durante 3 s (la persona relajada) -> es el 0 %.
  * cal max: guarda el RMS mas alto (promedio de 2 ventanas, para no tomar una espiga sola)
- *          durante 3 s (la persona apretando lo mas fuerte que pueda) -> es el 100 % */
+ *          durante 3 s (la persona apretando lo mas fuerte que pueda) -> es el 100 % PERSONAL.
+ * cal record: mide igual, pero el 100 % pasa a ser el RECORD, que solo cambia si se supera.
+ * En los dos, si se supera el record, el record sube */
 void cal_Update(void){
 	char msg[96]; //Texto de respuesta
 
-	if (cal_mode == CAL_NONE) { //Nada que hacer
+	if ((cal_mode == CAL_NONE) || (cal_phase != CPH_MEASURE)) { //Nada que hacer (o todavia en preparado / listo)
 		return;
 	}
 	if (cal_mode == CAL_REST) {
@@ -1166,18 +1337,43 @@ void cal_Update(void){
 				cal_rest_mv = cal_acc / (float) cal_count; //Promedio
 			}
 			snprintf(msg, sizeof msg, "cal rest: %lu mV RMS en reposo (0 %%)\r\n> ", (unsigned long) (cal_rest_mv + 0.5f));
+			cal_result_mv = cal_rest_mv;
+			cal_ok = 1;
 		}
-		else if (cal_peak > (1.5f * cal_rest_mv)) { //CAL_MAX con una contraccion clara
-			cal_max_mv = cal_peak;
-			snprintf(msg, sizeof msg, "cal max: %lu mV RMS en la contraccion maxima (100 %%)\r\n> ", (unsigned long) (cal_max_mv + 0.5f));
+		else if (cal_peak > (1.5f * cal_rest_mv)) { //CAL_MAX o CAL_REC con una contraccion clara
+			cal_new_rec = (cal_peak > cal_rec_mv) ? 1 : 0; //Supero el record?
+			if (cal_new_rec) {
+				cal_rec_mv = cal_peak;
+			}
+			if (cal_mode == CAL_MAX) { //PERSONAL: lo de hoy es el 100 %
+				cal_pers_mv = cal_peak;
+				cal_ref = REF_PERS;
+				snprintf(msg, sizeof msg, "cal max: %lu mV RMS = tu 100 %% personal%s\r\n> ", (unsigned long) (cal_peak + 0.5f),
+				         cal_new_rec ? " (y nuevo record!)" : "");
+			}
+			else { //RECORD: solo sube si se supero; la fuerza sigue contra el personal
+				snprintf(msg, sizeof msg, "cal record: hoy %lu mV RMS, record %lu mV RMS%s\r\n> ", (unsigned long) (cal_peak + 0.5f),
+				         (unsigned long) (cal_rec_mv + 0.5f), cal_new_rec ? " (NUEVO!)" : "");
+			}
+			cal_result_mv = cal_peak;
+			cal_ok = 1;
 		}
 		else { //CAL_MAX sin contraccion: no se cambia nada
 			snprintf(msg, sizeof msg, "cal max: muy parecido al reposo (%lu mV). No se cambio; apriete mas y repita\r\n> ",
 			         (unsigned long) (cal_peak + 0.5f));
+			cal_result_mv = cal_peak;
+			cal_ok = 0;
 		}
+		cal_Apply(); //El 100 % que queda en uso
 		uart_Print(msg);
 		peak_pct = 0.0f; //El maximo de la sesion arranca de nuevo con la escala nueva
 		cal_mode = CAL_NONE; //Termino
+		if (cal_ok) {
+			store_Save(); //La calibracion queda guardada en la flash (no se pierde al resetear). ~1 s
+		}
+		cal_phase = CPH_DONE; //Pantalla LISTO!
+		cal_phase_end = HAL_GetTick() + 2500; //2.5 s mostrando el resultado
+		frame_flag = 1;
 	}
 }
 
@@ -1285,25 +1481,71 @@ int8_t joy_Axis(uint16_t value, uint8_t invert){
 	return 0;
 }
 
-/* ui_Move: un paso del joystick.
- * Menu: mueve la seleccion en la cuadricula de 2 columnas x 3 filas (da la vuelta en los bordes).
- * Modo senal: arriba y abajo cambian el zoom (1, 2, 4). En los demas modos no hace nada */
+/* ui_Move: un paso del joystick, segun la pantalla.
+ * Menu: mueve la seleccion en la cuadricula de 2 columnas x 4 filas (da la vuelta en los bordes).
+ * Nivel: arriba/derecha sube, abajo/izquierda baja.
+ * Nombre: arriba/abajo cambian la letra, izquierda/derecha cambian de lugar.
+ * Modo senal: arriba y abajo cambian el zoom (1, 2, 4).
+ * Ranking: izquierda/derecha cambian entre el MAXIMO y el PERSONAL. En los demas modos no hace nada */
 void ui_Move(Joy_t dir){
-	uint8_t row = (uint8_t) (menu_sel / 2); //Fila del boton (0 a 2)
+	uint8_t row = (uint8_t) (menu_sel / 2); //Fila del boton (0 a 3)
 	uint8_t col = (uint8_t) (menu_sel % 2); //Columna (0 o 1)
+	uint8_t max_level = (pick_kind == PICK_GAME) ? LEVEL_MAX : 3; //Nivel mas alto de lo que se esta eligiendo
+	uint8_t nchars = (uint8_t) (sizeof(name_chars) - 1); //Letras posibles (sin el '\0')
+	uint8_t k; //Posicion de la letra actual en name_chars
 
 	if (mode == MODE_MENU) {
 		if ((dir == JOY_LEFT) || (dir == JOY_RIGHT)) {
 			col = (uint8_t) (1 - col); //Solo hay dos columnas: cambia a la otra
 		}
 		else if (dir == JOY_UP) {
-			row = (uint8_t) ((row + 2) % 3); //Una fila arriba (de la primera pasa a la ultima)
+			row = (uint8_t) ((row + 3) % 4); //Una fila arriba (de la primera pasa a la ultima)
 		}
 		else if (dir == JOY_DOWN) {
-			row = (uint8_t) ((row + 1) % 3); //Una fila abajo
+			row = (uint8_t) ((row + 1) % 4); //Una fila abajo
 		}
 		menu_sel = (uint8_t) (row * 2 + col);
-		frame_flag = 1; //Que se vea ya, sin esperar el siguiente cuadro
+	}
+	else if ((mode == MODE_LEVEL) && (pick_kind == PICK_CAL)) { //Solo hay dos botones: cualquier direccion cambia al otro
+		pick_value = (uint8_t) (3 - pick_value); //1 <-> 2
+	}
+	else if ((mode == MODE_LEVEL) && (pick_kind == PICK_TEST) && ((dir == JOY_LEFT) || (dir == JOY_RIGHT))) { //Prueba: los lados escogen con que se compara
+		if (cal_rec_mv > cal_rest_mv) { //Solo si ya hay record
+			cal_ref = (cal_ref == REF_REC) ? REF_PERS : REF_REC;
+			cal_Apply();
+			peak_pct = 0.0f; //Escala nueva (dura hasta volver al menu)
+		}
+	}
+	else if (mode == MODE_LEVEL) {
+		if (((dir == JOY_UP) || (dir == JOY_RIGHT)) && (pick_value < max_level)) {
+			pick_value++;
+		}
+		else if (((dir == JOY_DOWN) || (dir == JOY_LEFT)) && (pick_value > 1)) {
+			pick_value--;
+		}
+	}
+	else if (mode == MODE_NAME) {
+		if (((dir == JOY_UP) || (dir == JOY_DOWN)) && (name_pos < NAME_LEN)) { //En el cuadrito X arriba/abajo no hacen nada
+			for (k = 0; k < nchars; k++) { //Busca la letra actual en la lista
+				if (name_chars[k] == name_buf[name_pos]) {
+					break;
+				}
+			}
+			if (k >= nchars) { //No estaba (no deberia pasar): arranca en el espacio
+				k = 0;
+			}
+			k = (uint8_t) ((dir == JOY_UP) ? ((k + 1) % nchars) : ((k + nchars - 1) % nchars)); //Siguiente o anterior, dando la vuelta
+			name_buf[name_pos] = name_chars[k];
+		}
+		else if (dir == JOY_RIGHT) {
+			name_pos = (uint8_t) ((name_pos + 1) % (NAME_LEN + 1)); //Siguiente lugar (despues de la quinta letra esta la X)
+		}
+		else if (dir == JOY_LEFT) {
+			name_pos = (uint8_t) ((name_pos + NAME_LEN) % (NAME_LEN + 1)); //Lugar anterior (de la primera pasa a la X)
+		}
+	}
+	else if ((mode == MODE_RANK) && ((dir == JOY_LEFT) || (dir == JOY_RIGHT))) {
+		rank_view = (uint8_t) ((rank_view == BOARD_MAX) ? BOARD_PERS : BOARD_MAX); //Al otro ranking
 	}
 	else if (mode == MODE_SIGNAL) {
 		if ((dir == JOY_UP) && (scope_zoom < 4)) {
@@ -1313,34 +1555,80 @@ void ui_Move(Joy_t dir){
 			scope_zoom = (uint8_t) (scope_zoom / 2); //4 -> 2 -> 1
 		}
 	}
+	frame_flag = 1; //Que se vea ya, sin esperar el siguiente cuadro
 }
 
-/* ui_Press: lo que hace STATE_BUTTON. En el menu oprime el boton seleccionado; en cualquier
- * otro modo abre el menu con el boton de ese modo ya seleccionado */
+/* ui_Press: lo que hace STATE_BUTTON, segun la pantalla.
+ * Menu: oprime el boton seleccionado. Nivel: arranca el juego, la prueba o la calibracion del
+ * 100 % elegido. Resultado: pasa a escribir el nombre. Nombre: lo guarda en el ranking (o, en
+ * el cuadrito X, cancela sin guardar). En cualquier otra: vuelve al menu
+ * (si habia una prueba de fuerza corriendo, se cancela) */
 void ui_Press(void){
 	btn_presses++;
 	if (mode == MODE_MENU) {
 		menu_Select(menu_sel);
 	}
+	else if (mode == MODE_LEVEL) {
+		if (pick_kind == PICK_GAME) {
+			game_start_level = pick_value;
+			game_Start();
+			mode = MODE_GAME;
+		}
+		else if (pick_kind == PICK_CAL) {
+			cal_Start((pick_value == 1) ? CAL_REC : CAL_MAX); //1 = RECORD, 2 = PERSONAL
+		}
+		else {
+			test_Start(pick_value);
+		}
+	}
+	else if (mode == MODE_RESULT) {
+		memset(name_buf, ' ', NAME_LEN); //5 lugares sin letra (se ven como "_")
+		name_buf[NAME_LEN] = '\0';
+		name_pos = 0; //Empieza en la primera letra
+		mode = MODE_NAME;
+	}
+	else if ((mode == MODE_NAME) && (name_pos == NAME_LEN)) { //Cuadrito X: no se guarda nada
+		uart_Print("\r\n[prueba] cancelada: no se guardo en el ranking\r\n> ");
+		menu_sel = 0; //Vuelve al menu parado en FUERZA
+		mode = MODE_MENU;
+	}
+	else if (mode == MODE_NAME) {
+		rank_Insert(); //Lo mete en el ranking y guarda en la flash
+		mode = MODE_RANK;
+	}
+	else if (mode == MODE_CAL) {
+		if (cal_phase != CPH_DONE) { //A mitad: se cancela sin cambiar nada
+			cal_mode = CAL_NONE;
+			uart_Print("\r\n[cal] cancelada\r\n> ");
+		}
+		menu_sel = (uint8_t) ((cal_kind == CAL_REST) ? 4 : 5);
+		mode = MODE_MENU;
+	}
 	else {
+		if (test_active) { //Prueba a medias: se cancela
+			test_active = 0;
+			uart_Print("\r\n[prueba] cancelada\r\n> ");
+		}
 		menu_sel = menu_ItemOf(mode); //Arranca parado en el modo que estaba
 		mode = MODE_MENU;
-		uart_Print("\r\n[menu] abierto\r\n> ");
 	}
 	frame_flag = 1; //Cuadro nuevo ya
 }
 
-//Ejecuta un boton del menu (tambien lo podria usar un comando)
+//Ejecuta un boton del menu
 void menu_Select(uint8_t item){
 	char msg[48]; //Aviso por la terminal
 
 	switch (item) {
-	case 0: //FUERZA
-		mode = MODE_FORCE;
+	case 0: //FUERZA: primero el nivel de la prueba
+		pick_kind = PICK_TEST;
+		pick_value = test_level;
+		mode = MODE_LEVEL;
 		break;
-	case 1: //JUEGO: sesion nueva
-		game_Start();
-		mode = MODE_GAME;
+	case 1: //JUEGO: primero el nivel
+		pick_kind = PICK_GAME;
+		pick_value = game_start_level;
+		mode = MODE_LEVEL;
 		break;
 	case 2: //SENAL
 		mode = MODE_SIGNAL;
@@ -1348,20 +1636,31 @@ void menu_Select(uint8_t item){
 	case 3: //FFT
 		mode = MODE_FFT;
 		break;
-	case 4: //CAL 0%: reposo, y se muestra la pantalla de fuerza con la cuenta regresiva
+	case 4: //CAL 0%: reposo (cal_Start abre la pantalla de calibracion)
 		cal_Start(CAL_REST);
-		mode = MODE_FORCE;
 		break;
-	default: //CAL 100%: maximo
-		cal_Start(CAL_MAX);
-		mode = MODE_FORCE;
+	case 5: //CAL 100%: primero se elige RECORD o PERSONAL
+		pick_kind = PICK_CAL;
+		pick_value = (uint8_t) ((cal_ref == REF_REC) ? 1 : 2); //Arranca en el que se esta usando
+		mode = MODE_LEVEL;
+		break;
+	case 6: //RANKING
+		rank_new[BOARD_MAX] = -1; //Sin resaltar ninguno
+		rank_new[BOARD_PERS] = -1;
+		rank_note[BOARD_MAX] = 0;
+		rank_note[BOARD_PERS] = 0;
+		rank_view = BOARD_MAX; //Empieza por el MAXIMO
+		mode = MODE_RANK;
+		break;
+	default: //DEMO: cambia entre la senal real y la simulacion
+		source = (source == SRC_EMG) ? SRC_BOT : SRC_EMG;
 		break;
 	}
-	snprintf(msg, sizeof msg, "\r\n[menu] %s\r\n> ", menu_names[item]);
+	snprintf(msg, sizeof msg, "\r\n[menu] %s%s\r\n> ", menu_names[item], (item == 7) ? ((source == SRC_EMG) ? " no" : " si") : "");
 	uart_Print(msg);
 }
 
-//Boton del menu que corresponde a cada modo (para abrir el menu parado ahi)
+//Boton del menu que corresponde a cada modo (para volver al menu parado ahi)
 uint8_t menu_ItemOf(Mode_t m){
 	if (m == MODE_GAME) {
 		return 1;
@@ -1372,17 +1671,352 @@ uint8_t menu_ItemOf(Mode_t m){
 	if (m == MODE_FFT) {
 		return 3;
 	}
+	if (m == MODE_RANK) {
+		return 6;
+	}
 	return 0; //Fuerza (y cualquier otro)
 }
 
-//Arranca una calibracion de 3 s (la terminan cal_Update y emg_Process)
+/* test_Start: arranca la prueba de fuerza. Repeticiones y maximos en 0; la pantalla de fuerza
+ * muestra "PRUEBA N1" y "REP 0/3" */
+void test_Start(uint8_t level){
+	char msg[64]; //Aviso por la terminal
+
+	test_level = level;
+	reps = 0; //Se cuentan desde cero
+	rep_up = 0;
+	peak_pct = 0.0f; //La rayita del maximo tambien
+	test_peak_pct = 0.0f;
+	test_peak_mv = 0.0f;
+	test_pers = (uint8_t) ((cal_ref == REF_PERS) ? 1 : 0); //vs PERSONAL: tambien va al ranking personal
+	test_active = 1;
+	mode = MODE_FORCE;
+	snprintf(msg, sizeof msg, "\r\n[prueba] nivel %u: %u repeticiones, vs %s\r\n> ", level, test_reps[level], test_pers ? "PERSONAL" : "RECORD");
+	uart_Print(msg);
+}
+
+/* test_Tick: cada 20 ms durante la prueba. Guarda el maximo y, cuando ya se hicieron las N
+ * repeticiones y la persona relajo, termina y muestra el resultado */
+void test_Tick(void){
+	float mv; //Fuerza en mV RMS
+
+	if (source == SRC_EMG) {
+		mv = emg_rms_avg; //La medida real (promedio de 2 ventanas, como en cal max)
+	}
+	else { //En DEMO no hay senal: se calcula con la calibracion para que el ranking tenga sentido
+		mv = cal_rest_mv + force_pct * (cal_max_mv - cal_rest_mv) / 100.0f;
+	}
+	if (force_pct > test_peak_pct) {
+		test_peak_pct = force_pct;
+	}
+	if (mv > test_peak_mv) {
+		test_peak_mv = mv;
+	}
+	if ((reps >= test_reps[test_level]) && (rep_up == 0)) { //Ya las hizo todas y relajo
+		if (cal_max_mv > cal_rest_mv) { //% de su maximo en mV, sin el tope de 100 (asi se ve si supero su 100 %)
+			test_peak_pct = 100.0f * (test_peak_mv - cal_rest_mv) / (cal_max_mv - cal_rest_mv);
+			if (test_peak_pct < 0.0f) {
+				test_peak_pct = 0.0f;
+			}
+			if (test_peak_pct > 250.0f) { //Cabe en un uint8_t
+				test_peak_pct = 250.0f;
+			}
+		}
+		test_active = 0;
+		mode = MODE_RESULT;
+		frame_flag = 1;
+	}
+}
+
+/* rank_Better: 1 si el puesto a va antes que b.
+ * Ranking MAXIMO (by_pct = 0): mas mV. Ranking PERSONAL (by_pct = 1): mas %, y si empatan, mas mV */
+uint8_t rank_Better(const Rank_t *a, const Rank_t *b, uint8_t by_pct){ //[Puntero: a y b guardan direcciones de puestos]
+	if (by_pct) {
+		return (uint8_t) ((a->pct > b->pct) || ((a->pct == b->pct) && (a->mv > b->mv))); //[Puntero: a->pct: "->" lee el campo en esa direccion]
+	}
+	return (uint8_t) (a->mv > b->mv);
+}
+
+/* rank_Put: mete el puesto r en un ranking (list con *count puestos ocupados).
+ * Si ese nombre ya estaba: si esta vez es mejor, se quita su puesto viejo y entra con la marca
+ * nueva (*note = 1); si no, queda su marca anterior (*note = 2) y no cambia nada.
+ * Entra en su lugar, corre los de abajo y bota el sexto. Devuelve el puesto (0 a 4) o -2 si no
+ * entro al top 5 */
+int8_t rank_Put(Rank_t *list, uint32_t *count, const Rank_t *r, uint8_t by_pct, uint8_t *note){ //[Puntero: list = direccion del primer puesto; count, r y note = direcciones]
+	int8_t i; //Puesto
+	int8_t pos; //Donde entra
+	int8_t same = -1; //Puesto que ya tenia ese nombre (-1 = ninguno)
+
+	*note = 0; //[Puntero: *note escribe en la direccion que guarda note]
+	for (i = 0; i < (int8_t) *count; i++) { //Ya estaba ese nombre? [Puntero: *count lee el valor en esa direccion]
+		if (strcmp(list[i].name, r->name) == 0) {
+			same = i;
+			break;
+		}
+	}
+	if (same >= 0) {
+		if (!rank_Better(r, &list[same], by_pct)) { //No supero su marca: queda la anterior [Puntero: &list[same] = direccion de ese puesto]
+			*note = 2; //"tu record sigue"
+			return same; //Se resalta su puesto
+		}
+		for (i = same; i < (int8_t) *count - 1; i++) { //Mejoro: se quita su puesto viejo (los de abajo suben)
+			list[i] = list[i + 1];
+		}
+		(*count)--;
+		*note = 1; //"nuevo record!"
+	}
+	pos = (int8_t) *count; //Si no le gana a nadie, va al final
+	for (i = 0; i < (int8_t) *count; i++) {
+		if (rank_Better(r, &list[i], by_pct)) { //Le gana a este: entra aqui
+			pos = i;
+			break;
+		}
+	}
+	if (pos >= (int8_t) RANK_SIZE) { //No entro al top 5
+		return -2;
+	}
+	for (i = (int8_t) RANK_SIZE - 1; i > pos; i--) { //Corre hacia abajo (el ultimo se bota)
+		list[i] = list[i - 1];
+	}
+	list[pos] = *r; //[Puntero: *r = el puesto que esta en esa direccion]
+	if (*count < RANK_SIZE) {
+		(*count)++;
+	}
+	return pos;
+}
+
+/* rank_Insert: mete el resultado en los rankings y guarda en la flash.
+ * 1. Recorta los espacios de los lados del nombre ("  ANA" -> "ANA"); si quedo vacio es "???".
+ * 2. Ranking MAXIMO (por mV): siempre.
+ * 3. Ranking PERSONAL (por %): solo si la prueba fue vs PERSONAL.
+ * Solo se escribe la flash si algun ranking cambio. Despues se muestra el ranking de la prueba */
+void rank_Insert(void){
+	Rank_t r; //El puesto nuevo
+	uint8_t a = 0; //Primera letra que no es espacio
+	int8_t b = (int8_t) NAME_LEN - 1; //Ultima letra que no es espacio
+	uint8_t changed = 0; //1: algun ranking cambio
+
+	//1. Nombre sin los espacios de los lados
+	memset(&r, 0, sizeof r); //[Puntero: &r = la direccion de r]
+	while ((a < NAME_LEN) && (name_buf[a] == ' ')) { //Espacios de la izquierda
+		a++;
+	}
+	while ((b >= (int8_t) a) && (name_buf[b] == ' ')) { //Espacios de la derecha
+		b--;
+	}
+	if (b < (int8_t) a) { //No escribio ninguna letra
+		strcpy(r.name, "???");
+	}
+	else {
+		memcpy(r.name, &name_buf[a], (size_t) (b - (int8_t) a + 1)); //Solo de la primera a la ultima letra [Puntero: &name_buf[a] = la direccion de la primera letra]
+	}
+	r.level = test_level;
+	r.pct = (uint8_t) (test_peak_pct + 0.5f);
+	r.mv = (uint16_t) (test_peak_mv + 0.5f);
+
+	//2. Ranking MAXIMO
+	rank_new[BOARD_MAX] = rank_Put(store.rank, &store.count, &r, 0, &rank_note[BOARD_MAX]); //[Puntero: &store.count y &rank_note[...] = direcciones]
+	if ((rank_new[BOARD_MAX] >= 0) && (rank_note[BOARD_MAX] != 2)) {
+		changed = 1;
+	}
+
+	//3. Ranking PERSONAL
+	if (test_pers) {
+		rank_new[BOARD_PERS] = rank_Put(store.rank_pers, &store.count_pers, &r, 1, &rank_note[BOARD_PERS]);
+		if ((rank_new[BOARD_PERS] >= 0) && (rank_note[BOARD_PERS] != 2)) {
+			changed = 1;
+		}
+	}
+	else { //vs RECORD: no participa en el personal
+		rank_new[BOARD_PERS] = -1;
+		rank_note[BOARD_PERS] = 0;
+	}
+	rank_view = test_pers ? BOARD_PERS : BOARD_MAX; //Se muestra el ranking de la prueba
+	if (changed) {
+		store_Save(); //A la flash (~1 s)
+	}
+	rank_Print(); //Y por la terminal
+}
+
+//Los dos rankings por la terminal
+void rank_Print(void){
+	char msg[72]; //Una linea
+	uint8_t k; //Ranking
+	uint8_t i; //Puesto
+	const Rank_t *list; //Puestos del ranking [Puntero: list guarda la direccion del primer puesto]
+	uint32_t cnt; //Puestos ocupados
+
+	for (k = 0; k < 2; k++) {
+		list = (k == BOARD_PERS) ? store.rank_pers : store.rank;
+		cnt = (k == BOARD_PERS) ? store.count_pers : store.count;
+		uart_Print((k == BOARD_PERS) ? "\r\nRANKING PERSONAL (% de su propio 100 %)\r\n" : "\r\nRANKING MAXIMO (mV RMS de la banda: quien tiene mas fuerza)\r\n");
+		if (cnt == 0) {
+			uart_Print("  (vacio)\r\n");
+		}
+		for (i = 0; i < cnt; i++) {
+			snprintf(msg, sizeof msg, "  %u. %-5s  %4u mV  %3u %%  nivel %u%s\r\n", i + 1, list[i].name, list[i].mv, list[i].pct, list[i].level, //[Puntero: list[i] lee el puesto i]
+			         ((int8_t) i != rank_new[k]) ? "" : (rank_note[k] == 1) ? "  <- nuevo record" : (rank_note[k] == 2) ? "  <- tu record sigue" : "  <- nuevo");
+			uart_Print(msg);
+		}
+	}
+	uart_Print("> ");
+}
+
+//Suma de verificacion: suma de las n primeras palabras de 32 bits (todas menos la ultima, que es la suma)
+uint32_t store_Sum(const uint32_t *w, uint8_t n){ //[Puntero: w guarda la direccion de la primera palabra]
+	uint32_t sum = 0x12345678UL; //Valor inicial (asi un sector todo en 0 no da una suma valida)
+	uint8_t i; //Palabra
+
+	for (i = 0; i < n; i++) {
+		sum += w[i]; //[Puntero: w[i] lee la palabra i]
+	}
+	return sum;
+}
+
+/* store_Load: al arrancar lee el sector 7. Si tiene la marca y la suma coincide, recupera el
+ * ranking y la calibracion; si no (primera vez o datos danados), arranca vacio.
+ * Si lo que hay es una version anterior la recupera igual:
+ *   RKN2 (un ranking): el ranking pasa a ser el MAXIMO y el PERSONAL arranca vacio.
+ *   RKN1 (sin record): ademas el record arranca con el maximo que estaba guardado */
+void store_Load(void){
+	const Store_t *flash = (const Store_t *) STORE_ADDR; //La flash se lee como memoria normal [Puntero: flash apunta a la direccion 0x08060000]
+	const uint32_t *w = (const uint32_t *) STORE_ADDR; //La misma flash como palabras [Puntero: w apunta a la direccion 0x08060000]
+	uint8_t words = (uint8_t) (sizeof(Store_t) / 4); //38
+
+	if ((flash->magic == STORE_MAGIC) && (flash->check == store_Sum(w, (uint8_t) (words - 1))) && (flash->count <= RANK_SIZE)
+	    && (flash->count_pers <= RANK_SIZE)) { //Datos validos [Puntero: flash->magic: "->" lee el campo en esa direccion]
+		memcpy(&store, flash, sizeof(Store_t)); //A la RAM [Puntero: copia desde la direccion de la flash]
+	}
+	else if ((w[0] == STORE_MAGIC_V2) && (w[STORE_V2_WORDS - 1] == store_Sum(w, STORE_V2_WORDS - 1)) && (w[1] <= RANK_SIZE)) { //Version RKN2 valida
+		memset(&store, 0, sizeof(Store_t)); //Ranking personal vacio [Puntero: &store = la direccion de store]
+		memcpy(&store, w, (STORE_V2_WORDS - 1) * 4); //Ranking, reposo, personal, record y cual se usa [Puntero: copia desde la direccion de la flash]
+	}
+	else if ((w[0] == STORE_MAGIC_OLD) && (w[STORE_OLD_WORDS - 1] == store_Sum(w, STORE_OLD_WORDS - 1)) && (w[1] <= RANK_SIZE)) { //Version anterior valida
+		memset(&store, 0, sizeof(Store_t)); //[Puntero: &store = la direccion de store]
+		memcpy(&store, w, (STORE_OLD_WORDS - 1) * 4); //Ranking, reposo y maximo estan en el mismo lugar [Puntero: copia desde la direccion de la flash]
+		store.cal_rec = store.cal_max; //El maximo guardado es el record de partida
+		store.cal_ref = REF_PERS;
+	}
+	else {
+		memset(&store, 0, sizeof(Store_t)); //Vacio [Puntero: &store = la direccion de store]
+		return;
+	}
+	if (store.cal_max > store.cal_rest) { //Calibracion guardada
+		cal_rest_mv = store.cal_rest;
+		cal_pers_mv = store.cal_max;
+	}
+	if (store.cal_rec > cal_rest_mv) { //Hay record
+		cal_rec_mv = store.cal_rec;
+	}
+	cal_ref = REF_PERS; //Siempre arranca contra el personal (LEDs y pantalla), sin importar lo guardado
+	cal_Apply();
+}
+
+/* store_Save: borra el sector 7 y escribe el Store_t completo (38 palabras).
+ * Con registros (RM0383, seccion 3):
+ *   1. Desbloquear: FLASH->KEYR = 0x45670123 y luego 0xCDEF89AB.
+ *   2. Borrar el sector: CR con PSIZE = 10 (32 bits), SNB = 7, SER = 1 y luego STRT = 1.
+ *      Mientras SR.BSY = 1 la flash esta ocupada (~1 s): la CPU espera, pero el DMA del ADC sigue.
+ *   3. Escribir: CR.PG = 1 y se escribe cada palabra en su direccion; esperar BSY = 0 en cada una.
+ *   4. Bloquear: CR.LOCK = 1.
+ *   5. Vaciar la cache de datos (ACR.DCRST) para que una lectura no traiga lo viejo */
+void store_Save(void){
+	const uint32_t *src = (const uint32_t *) &store; //Palabras a escribir [Puntero: src apunta a la primera palabra de store]
+	volatile uint32_t *dst = (volatile uint32_t *) STORE_ADDR; //Donde van [Puntero: dst apunta a la direccion 0x08060000 de la flash]
+	uint8_t i; //Palabra
+
+	store.magic = STORE_MAGIC;
+	store.cal_rest = cal_rest_mv; //Tambien se guarda la calibracion
+	store.cal_max = cal_pers_mv; //100 % personal
+	store.cal_rec = cal_rec_mv; //100 % record
+	store.cal_ref = (uint32_t) cal_ref; //Cual se esta usando
+	store.check = store_Sum((const uint32_t *) &store, (uint8_t) ((sizeof(Store_t) / 4) - 1)); //[Puntero: &store = la direccion de store]
+
+	// Desbloqueando la flash
+	if (FLASH->CR & FLASH_CR_LOCK) { //Esta bloqueada (siempre lo esta despues del reset) [Puntero: FLASH->CR: "->" lee el campo CR en la direccion que guarda FLASH]
+		FLASH->KEYR = 0x45670123UL; //Llave 1 [Puntero: FLASH->KEYR]
+		FLASH->KEYR = 0xCDEF89ABUL; //Llave 2
+	}
+	while (FLASH->SR & FLASH_SR_BSY) { //Espera a que no este ocupada [Puntero: FLASH->SR]
+	}
+	FLASH->SR = FLASH_SR_EOP | FLASH_SR_WRPERR | FLASH_SR_PGAERR | FLASH_SR_PGPERR | FLASH_SR_PGSERR; //Limpia banderas viejas (se limpian escribiendo 1). Sin OPERR: en los headers del Cube V1.28 ese bit tiene otro nombre [Puntero: FLASH->SR]
+
+	// Borrando el sector 7
+	FLASH->CR &= ~(FLASH_CR_PSIZE | FLASH_CR_SNB | FLASH_CR_SER | FLASH_CR_PG); //Limpia los campos [Puntero: FLASH->CR]
+	FLASH->CR |= (2U << FLASH_CR_PSIZE_Pos) | (7U << FLASH_CR_SNB_Pos) | FLASH_CR_SER; //PSIZE = 10 (32 bits), sector 7, borrar sector [Puntero: FLASH->CR]
+	FLASH->CR |= FLASH_CR_STRT; //Arranca el borrado [Puntero: FLASH->CR]
+	while (FLASH->SR & FLASH_SR_BSY) { //~1 s [Puntero: FLASH->SR]
+	}
+	FLASH->CR &= ~(FLASH_CR_SER | FLASH_CR_SNB); //Fin del borrado [Puntero: FLASH->CR]
+
+	// Escribiendo las 38 palabras
+	FLASH->CR |= FLASH_CR_PG; //Modo programar [Puntero: FLASH->CR]
+	for (i = 0; i < (sizeof(Store_t) / 4); i++) {
+		dst[i] = src[i]; //Escribir en la direccion de la flash programa la palabra [Puntero: dst[i] escribe en STORE_ADDR + 4 i; src[i] lee la palabra i de store]
+		while (FLASH->SR & FLASH_SR_BSY) { //~16 us por palabra [Puntero: FLASH->SR]
+		}
+	}
+	FLASH->CR &= ~(FLASH_CR_PG); //Fin de programar [Puntero: FLASH->CR]
+	FLASH->CR |= FLASH_CR_LOCK; //Se vuelve a bloquear [Puntero: FLASH->CR]
+
+	// Vaciando la cache de datos
+	FLASH->ACR &= ~(FLASH_ACR_DCEN); //Apaga la cache de datos [Puntero: FLASH->ACR]
+	FLASH->ACR |= FLASH_ACR_DCRST; //La vacia
+	FLASH->ACR &= ~(FLASH_ACR_DCRST);
+	FLASH->ACR |= FLASH_ACR_DCEN; //La vuelve a prender
+}
+
+/* cal_Start: abre la pantalla de calibracion. Primero PREPARADO (1 s) y LISTO (1 s) sin medir;
+ * cal_Tick arranca la medicion de 3 s cuando empieza la cuenta 1, 2, 3 */
 void cal_Start(Cal_t which){
-	cal_mode = which;
-	cal_end = HAL_GetTick() + CAL_MS; //3 s desde ahora
-	cal_acc = 0.0f;
-	cal_count = 0;
-	cal_peak = 0.0f;
-	uart_Print((which == CAL_REST) ? "cal rest: quede relajada 3 s...\r\n" : "cal max: apriete lo mas fuerte que pueda 3 s...\r\n");
+	cal_mode = which; //Calibracion en curso (todavia sin medir)
+	cal_kind = which; //Para la pantalla
+	cal_phase = CPH_READY; //PREPARADO
+	cal_phase_end = HAL_GetTick() + 1000; //1 s
+	mode = MODE_CAL;
+	frame_flag = 1;
+	uart_Print((which == CAL_REST) ? "cal rest: preparado... quede relajada\r\n" :
+	           (which == CAL_MAX) ? "cal max (personal): preparado... apriete lo mas fuerte que pueda\r\n" :
+	           "cal record: preparado... a ver si supera el maximo\r\n");
+}
+
+/* cal_Apply: el 100 % de la fuerza es el record o el personal, segun cal_ref.
+ * Si se pidio el record pero todavia no hay (o es menor que el reposo), se usa el personal */
+void cal_Apply(void){
+	if ((cal_ref == REF_REC) && (cal_rec_mv > cal_rest_mv)) {
+		cal_max_mv = cal_rec_mv;
+	}
+	else {
+		cal_max_mv = cal_pers_mv;
+	}
+}
+
+/* cal_Tick: cada 20 ms mientras se ve la pantalla de calibracion.
+ * PREPARADO -> LISTO -> medicion (aqui se ponen en 0 las sumas y arrancan los 3 s; la termina
+ * cal_Update en emg_Process) -> LISTO! -> menu */
+void cal_Tick(void){
+	uint32_t now = HAL_GetTick(); //ms
+
+	if ((int32_t) (now - cal_phase_end) < 0) { //El paso actual todavia no termina
+		return;
+	}
+	if (cal_phase == CPH_READY) {
+		cal_phase = CPH_SET; //LISTO
+		cal_phase_end = now + 1000;
+	}
+	else if (cal_phase == CPH_SET) {
+		cal_phase = CPH_MEASURE; //RELAJA o APRIETA! 1, 2, 3
+		cal_end = now + CAL_MS; //Desde ahora se mide 3 s
+		cal_phase_end = cal_end + 1000; //Lo termina cal_Update; esto es solo por seguridad
+		cal_acc = 0.0f;
+		cal_count = 0;
+		cal_peak = 0.0f;
+	}
+	else if (cal_phase == CPH_DONE) {
+		menu_sel = (uint8_t) ((cal_kind == CAL_REST) ? 4 : 5); //Vuelve al menu parado en el boton de la calibracion
+		mode = MODE_MENU;
+	}
+	frame_flag = 1;
 }
 
 /* scope_Push: el modo senal muestra 0.53 s en 128 columnas. Cada columna resume 16 muestras
@@ -1631,6 +2265,21 @@ void oled_Draw(void){
 	else if (mode == MODE_MENU) {
 		draw_Menu();
 	}
+	else if (mode == MODE_LEVEL) {
+		draw_Level();
+	}
+	else if (mode == MODE_RESULT) {
+		draw_Result();
+	}
+	else if (mode == MODE_NAME) {
+		draw_Name();
+	}
+	else if (mode == MODE_RANK) {
+		draw_Rank();
+	}
+	else if (mode == MODE_CAL) {
+		draw_Cal();
+	}
 	else if (game_over) {
 		draw_GameOver();
 	}
@@ -1640,8 +2289,8 @@ void oled_Draw(void){
 }
 
 /* Pantalla del modo fuerza (128 x 64, bicolor):
- *   AMARILLO fila 0   FUERZA                     SIM
- *   AMARILLO fila 8   MAX 85%                  REP 4
+ *   AMARILLO fila 0   FUERZA (o PRUEBA N1 2/3)   SIM
+ *   AMARILLO fila 8   MAX 85%        vs PERSONAL   (o vs RECORD: con que 100 % se compara)
  *   ----------------------- (fila 16: cambia el color) ------------------------
  *   AZUL filas 19-39            73%           (letras x3)
  *   AZUL filas 41-42             |            rayita en el maximo de la sesion
@@ -1655,10 +2304,8 @@ void draw_Force(void){
 	int16_t x_peak; //Columna del maximo
 
 	//Franja amarilla: solo texto pequeno
-	if (cal_mode != CAL_NONE) { //Calibrando: el titulo dice que hacer y cuantos segundos faltan
-		int32_t left = (int32_t) (cal_end - HAL_GetTick()); //ms que faltan
-		snprintf(txt, sizeof txt, "%s %ld", (cal_mode == CAL_REST) ? "CAL REPOSO" : "CAL APRIETA",
-		         (long) ((left > 0) ? ((left / 1000) + 1) : 0)); //Segundos que faltan (3, 2, 1)
+	if (test_active) { //Prueba de fuerza: nivel y cuantas lleva de las que pide (asi se sabe cuando termina)
+		snprintf(txt, sizeof txt, "PRUEBA N%u %u/%u", test_level, reps, test_reps[test_level]);
 		oled_DrawString(0, 0, txt, 1);
 	}
 	else {
@@ -1667,8 +2314,8 @@ void draw_Force(void){
 	oled_DrawString(110, 0, source_Tag(), 1); //EMG, SAT o SIM
 	snprintf(txt, sizeof txt, "MAX %u%%", (unsigned) (peak_pct + 0.5f));
 	oled_DrawString(0, 8, txt, 1); //Maximo de la sesion
-	snprintf(txt, sizeof txt, "REP %u", reps);
-	oled_DrawString((int16_t) (OLED_WIDTH - (strlen(txt) * 6)), 8, txt, 1); //Repeticiones a la derecha
+	strcpy(txt, (cal_ref == REF_REC) ? "vs RECORD" : "vs PERSONAL"); //Con que 100 % se compara
+	oled_DrawString((int16_t) (OLED_WIDTH - (strlen(txt) * 6)), 8, txt, 1); //A la derecha
 
 	//Franja azul: numero grande, barra y flechita
 	snprintf(txt, sizeof txt, "%u%%", (unsigned) (force_pct + 0.5f)); //"73%" (redondeado)
@@ -1797,7 +2444,7 @@ void draw_GameOver(void){
 /* Menu (128 x 64, bicolor):
  *   AMARILLO fila 0   MENU                       EMG
  *   AMARILLO fila 8   mueve y oprime
- *   AZUL filas 18-63  6 botones en 2 columnas x 3 filas, de 61 x 14 pixeles.
+ *   AZUL filas 17-63  8 botones en 2 columnas x 4 filas, de 61 x 11 pixeles.
  *                     El seleccionado va relleno con las letras apagadas */
 void draw_Menu(void){
 	uint8_t i; //Boton
@@ -1809,18 +2456,255 @@ void draw_Menu(void){
 	oled_DrawString(0, 8, "mueve y oprime", 1);
 
 	for (i = 0; i < MENU_ITEMS; i++) {
+		const char *label = menu_names[i]; //Texto del boton [Puntero: label guarda la direccion del texto]
+		if (i == 7) { //El de DEMO dice si esta prendido
+			label = (source == SRC_EMG) ? "DEMO: NO" : "DEMO: SI";
+		}
 		bx = (int16_t) ((i % 2) ? 66 : 1); //Columna izquierda o derecha
-		by = (int16_t) (18 + (i / 2) * 16); //Filas 18, 34 y 50
-		tw = (int16_t) (strlen(menu_names[i]) * 6 - 1); //Ancho real del texto
+		by = (int16_t) (17 + (i / 2) * 12); //Filas 17, 29, 41 y 53
+		tw = (int16_t) (strlen(label) * 6 - 1); //Ancho real del texto
 		if (i == menu_sel) { //Seleccionado: relleno y letras apagadas
-			oled_FillRect(bx, by, 61, 14, true);
+			oled_FillRect(bx, by, 61, 11, true);
 			oled_SetTextColor(false);
 		}
 		else { //Normal: solo el borde
-			oled_DrawRect(bx, by, 61, 14);
+			oled_DrawRect(bx, by, 61, 11);
 		}
-		oled_DrawString((int16_t) (bx + (61 - tw) / 2), (int16_t) (by + 4), menu_names[i], 1); //Texto centrado en el boton
+		oled_DrawString((int16_t) (bx + (61 - tw) / 2), (int16_t) (by + 2), label, 1); //Texto centrado en el boton
 		oled_SetTextColor(true); //Siempre se deja en normal
+	}
+}
+
+/* Calibracion (bicolor):
+ *   AMARILLO fila 0   CALIBRAR REPOSO 0%, TU 100% PERSONAL o SUPERA EL RECORD
+ *   AMARILLO fila 8   lo que esta pasando (preparate / quedate en reposo / el record / guardado)
+ *   AZUL              PREPARADO -> LISTO -> RELAJA o APRIETA! con 1, 2, 3 grande -> resultado:
+ *                     reposo y personal: LISTO! y el valor.
+ *                     record: NUEVO! y el record nuevo, o el % del record al que llego */
+void draw_Cal(void){
+	char txt[24]; //Textos
+	int32_t ms; //ms que lleva midiendo
+	uint8_t count; //1, 2 o 3
+	float pct; //% del record al que llego
+
+	draw_Centered(0, (cal_kind == CAL_REST) ? "CALIBRAR REPOSO 0%" : (cal_kind == CAL_MAX) ? "TU 100% PERSONAL" : "SUPERA EL RECORD", 1);
+	if (cal_phase == CPH_READY) {
+		draw_Centered(8, "preparate...", 1);
+		draw_Centered(30, "PREPARADO", 2); //Letras x2 (filas 30 a 43)
+	}
+	else if (cal_phase == CPH_SET) {
+		draw_Centered(8, "preparate...", 1);
+		draw_Centered(27, "LISTO", 3); //Letras x3 (filas 27 a 47)
+	}
+	else if (cal_phase == CPH_MEASURE) {
+		if ((cal_kind == CAL_REC) && (cal_rec_mv > 0.0f)) { //Muestra el record que hay que superar
+			snprintf(txt, sizeof txt, "record: %lu mV", (unsigned long) (cal_rec_mv + 0.5f));
+			draw_Centered(8, txt, 1);
+		}
+		else {
+			draw_Centered(8, (cal_kind == CAL_REST) ? "quedate en reposo" : "lo mas fuerte posible", 1);
+		}
+		draw_Centered(18, (cal_kind == CAL_REST) ? "RELAJA" : "APRIETA!", 2); //Filas 18 a 31
+		ms = (int32_t) (HAL_GetTick() - (cal_end - CAL_MS)); //Tiempo desde que empezo a medir
+		count = (uint8_t) ((ms < 0) ? 1 : ((ms / 1000) + 1)); //0-999 ms = 1, 1000-1999 = 2, 2000 en adelante = 3
+		if (count > 3) {
+			count = 3;
+		}
+		snprintf(txt, sizeof txt, "%u", count);
+		draw_Centered(37, txt, 3); //Cuenta grande (filas 37 a 57)
+	}
+	else if (!cal_ok) { //CPH_DONE sin contraccion clara
+		draw_Centered(8, "no se cambio nada", 1);
+		draw_Centered(20, "REPITE", 3); //Filas 20 a 40
+		draw_Centered(52, "aprieta mas fuerte", 1);
+	}
+	else if (cal_kind == CAL_REST) { //CPH_DONE reposo
+		draw_Centered(8, "guardado en la flash", 1);
+		draw_Centered(20, "LISTO!", 3);
+		snprintf(txt, sizeof txt, "reposo: %lu mV RMS", (unsigned long) (cal_result_mv + 0.5f));
+		draw_Centered(52, txt, 1);
+	}
+	else if (cal_kind == CAL_MAX) { //CPH_DONE personal
+		draw_Centered(8, cal_new_rec ? "y es nuevo record!" : "guardado en la flash", 1);
+		draw_Centered(20, "LISTO!", 3);
+		snprintf(txt, sizeof txt, "tu 100%%: %lu mV RMS", (unsigned long) (cal_result_mv + 0.5f));
+		draw_Centered(52, txt, 1);
+	}
+	else if (cal_new_rec) { //CPH_DONE record superado
+		draw_Centered(8, "superaste el record!", 1);
+		draw_Centered(20, "NUEVO!", 3); //6 letras x3 = 105 pixeles
+		snprintf(txt, sizeof txt, "record: %lu mV RMS", (unsigned long) (cal_rec_mv + 0.5f));
+		draw_Centered(52, txt, 1);
+	}
+	else { //CPH_DONE record que sigue: a que % llego
+		pct = 100.0f * (cal_result_mv - cal_rest_mv) / (cal_rec_mv - cal_rest_mv); //Con la misma formula de la fuerza
+		if (pct < 0.0f) {
+			pct = 0.0f;
+		}
+		draw_Centered(8, "el record sigue", 1);
+		snprintf(txt, sizeof txt, "%u%%", (unsigned) (pct + 0.5f));
+		draw_Centered(20, txt, 3);
+		snprintf(txt, sizeof txt, "hoy %lu de %lu mV", (unsigned long) (cal_result_mv + 0.5f), (unsigned long) (cal_rec_mv + 0.5f));
+		draw_Centered(52, txt, 1);
+	}
+}
+
+/* Elegir nivel (bicolor):
+ *   AMARILLO  JUEGO o PRUEBA DE FUERZA / arriba-abajo y oprime
+ *   AZUL      el nivel en grande con flechas, y lo que significa */
+void draw_Level(void){
+	char txt[24]; //Textos
+
+	if (pick_kind == PICK_CAL) { //CAL 100% tiene su propia pantalla
+		draw_CalPick();
+		return;
+	}
+	draw_Centered(0, (pick_kind == PICK_GAME) ? "JUEGO: NIVEL" : "FUERZA: NIVEL", 1);
+	if (pick_kind == PICK_GAME) {
+		draw_Centered(8, "arriba/abajo y oprime", 1);
+	}
+	else if (cal_rec_mv > cal_rest_mv) { //Hay record: los lados cambian con que se compara
+		draw_Centered(8, (cal_ref == REF_REC) ? "< vs RECORD >" : "< vs PERSONAL >", 1);
+	}
+	else { //Sin record solo se puede comparar con el personal
+		draw_Centered(8, "vs PERSONAL", 1);
+	}
+	snprintf(txt, sizeof txt, "%u", pick_value);
+	draw_Centered(25, txt, 3); //Numero grande (filas 25 a 45)
+	if (pick_value < ((pick_kind == PICK_GAME) ? LEVEL_MAX : 3)) { //Se puede subir
+		draw_ArrowUp(64, 17);
+	}
+	if (pick_value > 1) { //Se puede bajar: flecha hacia abajo (triangulo al reves)
+		int16_t k; //Fila
+		for (k = 0; k < 4; k++) {
+			oled_DrawHLine((int16_t) (64 - k), (int16_t) (64 + k), (int16_t) (51 - k), 1); //Filas 48 a 51
+		}
+	}
+	if (pick_kind == PICK_GAME) {
+		snprintf(txt, sizeof txt, "zona de %u%%", level_width[pick_value]);
+	}
+	else {
+		snprintf(txt, sizeof txt, "%u repeticiones", test_reps[pick_value]);
+	}
+	draw_Centered(55, txt, 1);
+}
+
+/* Elegir el 100 % (bicolor):
+ *   AMARILLO  CALIBRAR 100% / cual se esta usando
+ *   AZUL      dos botones (RECORD y PERSONAL) con su valor debajo, y que significa el elegido */
+void draw_CalPick(void){
+	char txt[24]; //Textos
+	uint8_t k; //Boton (0 = RECORD, 1 = PERSONAL)
+	int16_t bx; //Esquina del boton
+	int16_t tw; //Ancho del texto
+	const char *names[2] = {"RECORD", "PERSONAL"}; //[Puntero: arreglo de punteros: cada uno guarda la direccion de un texto]
+
+	draw_Centered(0, "CALIBRAR 100%", 1);
+	draw_Centered(8, "LEDs con el personal", 1); //La fuerza siempre arranca contra el personal
+	for (k = 0; k < 2; k++) {
+		bx = (int16_t) (k ? 66 : 1); //Izquierda o derecha (como el menu)
+		tw = (int16_t) (strlen(names[k]) * 6 - 1);
+		if (pick_value == (k + 1)) { //Seleccionado: relleno y letras apagadas
+			oled_FillRect(bx, 20, 61, 13, true);
+			oled_SetTextColor(false);
+		}
+		else {
+			oled_DrawRect(bx, 20, 61, 13);
+		}
+		oled_DrawString((int16_t) (bx + (61 - tw) / 2), 23, names[k], 1);
+		oled_SetTextColor(true); //Siempre se deja en normal
+		if ((k == 0) && (cal_rec_mv <= 0.0f)) { //Todavia no hay record
+			snprintf(txt, sizeof txt, "sin dato");
+		}
+		else {
+			snprintf(txt, sizeof txt, "%lu mV", (unsigned long) (((k == 0) ? cal_rec_mv : cal_pers_mv) + 0.5f));
+		}
+		tw = (int16_t) (strlen(txt) * 6 - 1);
+		oled_DrawString((int16_t) (bx + (61 - tw) / 2), 37, txt, 1); //Valor debajo del boton
+	}
+	draw_Centered(54, (pick_value == 1) ? "a superar el record" : "tu fuerza de hoy", 1);
+}
+
+/* Resultado de la prueba (bicolor):
+ *   AMARILLO  PRUEBA TERMINADA / oprime y pon tu nombre
+ *   AZUL      TU MAXIMO, el % en grande y los mV RMS */
+void draw_Result(void){
+	char txt[24]; //Textos
+
+	draw_Centered(0, "PRUEBA TERMINADA", 1);
+	draw_Centered(8, "oprime: tu nombre", 1);
+	draw_Centered(18, test_pers ? "TU MAX vs PERSONAL" : "TU MAX vs RECORD", 1); //De que 100 % es el %
+	snprintf(txt, sizeof txt, "%u%%", (unsigned) (test_peak_pct + 0.5f));
+	draw_Centered(28, txt, 3); //% en grande (filas 28 a 48)
+	snprintf(txt, sizeof txt, "%u mV RMS", (unsigned) (test_peak_mv + 0.5f));
+	draw_Centered(55, txt, 1);
+}
+
+/* Escribir el nombre (bicolor):
+ *   AMARILLO  TU NOMBRE / arriba-abajo letra, lados lugar
+ *   AZUL      las 5 letras en grande; un lugar sin letra se ve como "_". A la derecha un
+ *             cuadrito con X (cancelar). Lo que se esta cambiando tiene una flechita encima;
+ *             el cuadrito X se rellena cuando esta seleccionado. Abajo: que hace el boton */
+void draw_Name(void){
+	int16_t x0 = 9; //Donde empieza la primera letra (x3: 18 pixeles cada una -> filas 9 a 95)
+	int16_t bx = 101; //Cuadrito X: columnas 101 a 119
+	int16_t xc = (int16_t) ((name_pos < NAME_LEN) ? (x0 + name_pos * 18 + 7) : (bx + 9)); //Centro de lo que esta seleccionado
+	char shown[NAME_LEN + 1]; //Lo que se dibuja: los espacios se cambian por "_"
+	uint8_t i; //Letra
+
+	for (i = 0; i < NAME_LEN; i++) {
+		shown[i] = (name_buf[i] == ' ') ? '_' : name_buf[i]; //Lugar sin letra = rayita
+	}
+	shown[NAME_LEN] = '\0';
+	draw_Centered(0, "TU NOMBRE", 1);
+	draw_Centered(8, "arr/ab letra, lados", 1);
+	oled_DrawString(x0, 24, shown, 3); //Las 5 letras (filas 24 a 44)
+	if (name_pos == NAME_LEN) { //Cuadrito X seleccionado: relleno y X apagada
+		oled_FillRect(bx, 24, 19, 21, true);
+		oled_SetTextColor(false);
+	}
+	else {
+		oled_DrawRect(bx, 24, 19, 21);
+	}
+	oled_DrawString((int16_t) (bx + 5), 28, "X", 2); //X x2 (10 x 14) centrada en el cuadrito
+	oled_SetTextColor(true); //Siempre se deja en normal
+	draw_ArrowUp(xc, 18); //Flechita encima (filas 18 a 23)
+	draw_Centered(56, (name_pos == NAME_LEN) ? "oprime = no guardar" : "_ = vacio  oprime=ok", 1); //Caben en los 128 pixeles
+}
+
+/* Ranking (bicolor). Izquierda/derecha cambia entre los dos:
+ *   AMARILLO  < RANKING MAXIMO > o < RANKING PERSONAL > / aviso o que se compara
+ *   AZUL      5 filas. MAXIMO: "1 VALEN   312mV  N1". PERSONAL: "1 VALEN 112%  264mV".
+ *             El que acaba de entrar va resaltado (relleno) */
+void draw_Rank(void){
+	char txt[24]; //Una fila
+	uint8_t i; //Puesto
+	int16_t y; //Fila de la pantalla
+	const Rank_t *list = (rank_view == BOARD_PERS) ? store.rank_pers : store.rank; //Puestos del ranking que se ve [Puntero: list guarda la direccion del primer puesto]
+	uint32_t cnt = (rank_view == BOARD_PERS) ? store.count_pers : store.count; //Puestos ocupados
+	int8_t nw = rank_new[rank_view]; //Puesto resaltado
+	uint8_t nt = rank_note[rank_view]; //Aviso
+
+	draw_Centered(0, (rank_view == BOARD_PERS) ? "< RANKING PERSONAL >" : "< RANKING MAXIMO >", 1);
+	draw_Centered(8, (nw == -2) ? "no entraste al top 5" : (nt == 1) ? "nuevo record!" : (nt == 2) ? "tu record sigue" :
+	              (rank_view == BOARD_PERS) ? "% de su propio 100%" : "mas fuerza (mV RMS)", 1);
+	if (cnt == 0) {
+		draw_Centered(34, "(vacio)", 1);
+	}
+	for (i = 0; i < cnt; i++) {
+		y = (int16_t) (17 + i * 9); //Filas 17, 26, 35, 44 y 53
+		if (rank_view == BOARD_PERS) {
+			snprintf(txt, sizeof txt, "%u %-5s %3u%% %4umV", i + 1, list[i].name, list[i].pct, list[i].mv); //[Puntero: list[i] lee el puesto i]
+		}
+		else {
+			snprintf(txt, sizeof txt, "%u %-5s %5umV  N%u", i + 1, list[i].name, list[i].mv, list[i].level);
+		}
+		if ((int8_t) i == nw) { //El nuevo: relleno con letras apagadas
+			oled_FillRect(0, (int16_t) (y - 1), OLED_WIDTH, 9, true);
+			oled_SetTextColor(false);
+		}
+		oled_DrawString(1, y, txt, 1);
+		oled_SetTextColor(true);
 	}
 }
 
@@ -1868,18 +2752,74 @@ void draw_Signal(void){
 	}
 }
 
+/* spec_FindPeaks: los picos principales del espectro (hasta SPEC_PEAKS), del mas alto al mas bajo.
+ * Un pico es un bin que no es mas bajo que sus dos vecinos (maximo local), desde 15 Hz (bin 2).
+ *   - El primero es el maximo local mas alto: siempre se marca (es la frecuencia dominante).
+ *   - Los demas deben sobresalir PEAK_PROM_DB sobre el promedio de los bins a 3 de cada lado
+ *     (asi una "loma" ancha de EMG no se marca 3 veces) y no estar en el piso de la escala.
+ *   - Entre dos picos marcados hay al menos PEAK_SEP_BINS bins (75 Hz). */
+uint8_t spec_FindPeaks(uint8_t *out){ //[Puntero: out guarda la direccion del primer lugar donde se escriben los bins]
+	uint8_t n = 0; //Picos encontrados
+	uint8_t i, j; //Bin y pico
+	int8_t best; //Bin del mejor candidato de esta vuelta (-1 = ninguno)
+	uint8_t lo, hi; //Bins a 3 de cada lado
+	float prom; //Cuanto sobresale (dB)
+
+	while (n < SPEC_PEAKS) {
+		best = -1;
+		for (i = 2; i < SPEC_BINS - 1; i++) {
+			if ((spec_db[i] < spec_db[i - 1]) || (spec_db[i] < spec_db[i + 1])) { //No es maximo local
+				continue;
+			}
+			for (j = 0; j < n; j++) { //Muy cerca de uno ya marcado
+				if ((uint8_t) ((i > out[j]) ? (i - out[j]) : (out[j] - i)) < PEAK_SEP_BINS) { //[Puntero: out[j] lee el bin del pico j]
+					break;
+				}
+			}
+			if (j < n) {
+				continue;
+			}
+			if (n > 0) { //Picos secundarios: que sobresalgan y no esten en el piso
+				lo = (uint8_t) ((i > 4) ? (i - 3) : 1);
+				hi = (uint8_t) (((uint32_t) i + 3U < SPEC_BINS) ? ((uint32_t) i + 3U) : (SPEC_BINS - 1U));
+				prom = spec_db[i] - 0.5f * (spec_db[lo] + spec_db[hi]);
+				if ((prom < PEAK_PROM_DB) || (spec_db[i] < (spec_top_db - 30.0f))) {
+					continue;
+				}
+			}
+			if ((best < 0) || (spec_db[i] > spec_db[best])) {
+				best = (int8_t) i;
+			}
+		}
+		if (best < 0) { //No hay mas
+			break;
+		}
+		out[n] = (uint8_t) best; //[Puntero: out[n] escribe en el lugar n]
+		n++;
+	}
+	return n;
+}
+
 /* Modo espectro (128 x 64, bicolor):
  *   AMARILLO fila 0   FFT 0-480Hz               EMG
  *   AMARILLO fila 8   MF 85Hz      RMS 123mV
- *   AZUL filas 18-63  64 barras de 2 pixeles (7.5 Hz cada una), escala de 40 dB.
+ *   AZUL filas 18-25  la frecuencia (Hz) de los picos principales, encima de su barra. Si el
+ *                     pico esta en 60 Hz o un multiplo (o su vecino), el numero va en un recuadro:
+ *                     es interferencia de la red electrica, no musculo.
+ *   AZUL filas 26-63  64 barras de 2 pixeles (7.5 Hz cada una), escala de 40 dB.
  *                     Punteadas verticales: limites de la banda de la fuerza */
 void draw_Spectrum(void){
 	char txt[24]; //Textos
 	uint8_t i; //Bin
 	int16_t x; //Columna de la barra
 	int16_t y; //Fila de arriba de la barra
-	int16_t h = VIEW_BOTTOM - VIEW_TOP; //Alto de la grafica (45 pixeles = 40 dB)
+	int16_t top = VIEW_TOP + LABEL_ROWS; //Primera fila de las barras (arriba quedan los numeros)
+	int16_t h = VIEW_BOTTOM - top; //Alto de la grafica (37 pixeles = 40 dB)
 	float rel; //dB por debajo del techo
+	uint8_t peaks[SPEC_PEAKS]; //Bins de los picos
+	uint8_t np; //Cuantos picos
+	uint8_t k; //Pico
+	int16_t w; //Ancho del numero
 
 	oled_DrawString(0, 0, "FFT 0-480Hz", 1);
 	oled_DrawString(110, 0, source_Tag(), 1);
@@ -1900,9 +2840,30 @@ void draw_Spectrum(void){
 		x = (int16_t) (i * 2);
 		oled_DrawVLine(x, y, VIEW_BOTTOM); //Barra de 1 pixel de ancho (y 1 de espacio)
 	}
-	for (y = VIEW_TOP; y <= VIEW_BOTTOM; y += 3) { //Limites de la banda, punteados
+	for (y = top; y <= VIEW_BOTTOM; y += 3) { //Limites de la banda, punteados
 		oled_SetPixel((int16_t) (band_lo_bin * 2 - 1), y, true);
 		oled_SetPixel((int16_t) (band_hi_bin * 2 + 1), y, true);
+	}
+
+	//Picos principales: su frecuencia encima de la barra
+	np = spec_FindPeaks(peaks); //[Puntero: peaks = la direccion del primer lugar del arreglo]
+	for (k = 0; k < np; k++) {
+		snprintf(txt, sizeof txt, "%u", (unsigned) ((float) peaks[k] * BIN_HZ + 0.5f)); //Bin -> Hz
+		w = (int16_t) (strlen(txt) * 6 - 1);
+		x = (int16_t) (peaks[k] * 2 - w / 2); //Centrado sobre la barra
+		if (x < 1) { //Que no se salga por los lados
+			x = 1;
+		}
+		if (x > ((int16_t) OLED_WIDTH - 1 - w)) {
+			x = (int16_t) ((int16_t) OLED_WIDTH - 1 - w);
+		}
+		if (((peaks[k] % 8U) == 0U) || ((peaks[k] % 8U) == 1U) || ((peaks[k] % 8U) == 7U)) { //60 Hz o multiplo (o su vecino): red electrica
+			oled_FillRect((int16_t) (x - 1), (int16_t) (VIEW_TOP - 1), (int16_t) (w + 2), 9, true); //Recuadro relleno (filas 17 a 25)
+			oled_SetTextColor(false);
+		}
+		oled_DrawString(x, VIEW_TOP, txt, 1); //Filas 18 a 24
+		oled_SetTextColor(true); //Siempre se deja en normal
+		oled_DrawVLine((int16_t) (peaks[k] * 2), (int16_t) (top - 1), (int16_t) (top - 1)); //Puntito que une el numero con su barra
 	}
 }
 
@@ -2076,12 +3037,16 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           "  emg                  RMS de la banda, fuerza, frecuencia mediana, DC y saturacion\r\n"
 		           "  cal                  muestra la calibracion\r\n"
 		           "  cal rest             3 s relajado: define el 0 %\r\n"
-		           "  cal max              3 s apretando lo mas fuerte posible: define el 100 %\r\n"
+		           "  cal max              3 s apretando lo mas fuerte posible: 100 % PERSONAL\r\n"
+		           "  cal record           3 s apretando: 100 % RECORD (solo sube si se supera)\r\n"
+		           "  cal usar record|personal  cambia el 100 % sin medir; cal record reset lo borra\r\n"
+		           "  cal set R M [REC]    escribe a mano: reposo R (0 %) y maximo M (100 %) en mV RMS\r\n"
 		           "  band LO HI           banda en Hz para la fuerza (por defecto 20 450)\r\n"
 		           "  notch on|off         saltar 60 Hz, sus armonicos y sus vecinos en la FFT\r\n"
 		           "  emg capture          guarda la siguiente ventana (512 muestras)\r\n"
 		           "  emg dump             manda la captura: muestra,cuentas,mV\r\n"
 		           "  fft dump             manda el espectro de la captura: Hz,uV RMS\r\n"
+		           "  fft picos            los picos principales del espectro (Hz y dB)\r\n"
 		           " Simulacion\r\n"
 		           "  sim off              vuelve a la senal del EMG\r\n"
 		           "  sim wave             sube y baja sola (6 s)\r\n"
@@ -2089,6 +3054,10 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           "  force 0..100         valor fijo en %\r\n"
 		           "  peak reset           borra el maximo (la rayita sobre la barra)\r\n"
 		           "  reps reset           repeticiones en 0\r\n"
+		           " Prueba de fuerza y ranking\r\n"
+		           "  test 1..3            prueba de fuerza: 3, 5 o 10 repeticiones\r\n"
+		           "  rank                 los dos rankings (maximo y personal)\r\n"
+		           "  rank clear [max|personal]  borra los dos, o solo uno (la calibracion no)\r\n"
 		           " Juego\r\n"
 		           "  game start           sesion nueva (10 contracciones)\r\n"
 		           "  game level 1..5      nivel con el que empieza la sesion\r\n"
@@ -2110,7 +3079,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		snprintf(msg, sizeof msg, "OLED (0x3C, I2C1 PB6 PB7): %s\r\n", oled_fault ? "NO responde (reintenta cada 1 s)" : "conectada");
 		uart_Print(msg);
 		snprintf(msg, sizeof msg, "Tira: %s, brillo %d %%   Modo: %s   Fuente: %s\r\n", led_enabled ? "on" : "off", bright_pct,
-		         (mode == MODE_FORCE) ? "force" : (mode == MODE_GAME) ? "game" : (mode == MODE_SIGNAL) ? "signal" : (mode == MODE_FFT) ? "fft" : "menu",
+		         (mode == MODE_FORCE) ? "force" : (mode == MODE_GAME) ? "game" : (mode == MODE_SIGNAL) ? "signal" : (mode == MODE_FFT) ? "fft" : "menu u otra",
 		         source_names[source]);
 		uart_Print(msg);
 		snprintf(msg, sizeof msg, "Fuerza: %u %%   Maximo: %u %%   Repeticiones: %u\r\n", (unsigned) (force_pct + 0.5f),
@@ -2158,21 +3127,83 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 				dump_mode = DUMP_FFT;
 			}
 		}
+		else if (strcmp(arg, "picos") == 0) { //Los picos que se marcan en la pantalla
+			uint8_t pk[SPEC_PEAKS]; //Bins
+			uint8_t np = spec_FindPeaks(pk); //[Puntero: pk = la direccion del primer lugar]
+			uint8_t k; //Pico
+			uart_Print("fft picos (Hz, dB):\r\n");
+			for (k = 0; k < np; k++) {
+				snprintf(msg, sizeof msg, "  %u. %3u Hz  %5.1f dB%s\r\n", k + 1, (unsigned) ((float) pk[k] * BIN_HZ + 0.5f), (double) spec_db[pk[k]],
+				         (((pk[k] % 8U) == 0U) || ((pk[k] % 8U) == 1U) || ((pk[k] % 8U) == 7U)) ? "  <- red electrica (60 Hz)" : "");
+				uart_Print(msg);
+			}
+		}
 		else {
-			uart_Print("uso: fft dump\r\n");
+			uart_Print("uso: fft dump | fft picos\r\n");
 		}
 	}
 	else if (strcmp(word, "cal") == 0) { //Calibracion
+		char arg2[12] = ""; //Segunda palabra (cal usar record, cal record reset)
+		sscanf(line, "%*s %*s %11s", arg2);
 		if (n == 1) { //Solo "cal": valores actuales
-			snprintf(msg, sizeof msg, "cal: reposo %lu mV RMS (0 %%), maximo %lu mV RMS (100 %%)\r\n", (unsigned long) (cal_rest_mv + 0.5f),
-			         (unsigned long) (cal_max_mv + 0.5f));
+			snprintf(msg, sizeof msg, "cal: reposo %lu mV, personal %lu mV, record %lu mV (0 = no hay)\r\n", (unsigned long) (cal_rest_mv + 0.5f),
+			         (unsigned long) (cal_pers_mv + 0.5f), (unsigned long) (cal_rec_mv + 0.5f));
+			uart_Print(msg);
+			snprintf(msg, sizeof msg, "     100 %% = %s (%lu mV RMS)\r\n", (cal_ref == REF_REC) ? "record" : "personal", (unsigned long) (cal_max_mv + 0.5f));
 			uart_Print(msg);
 		}
-		else if ((strcmp(arg, "rest") == 0) || (strcmp(arg, "max") == 0)) {
-			cal_Start((strcmp(arg, "rest") == 0) ? CAL_REST : CAL_MAX);
+		else if (strcmp(arg, "set") == 0) { //Calibracion a mano (por si se borro la flash): cal set REPOSO MAXIMO [RECORD]
+			unsigned r, mx, rc = 0; //mV RMS
+			int k = sscanf(line, "%*s %*s %u %u %u", &r, &mx, &rc); //Cuantos numeros llegaron
+			if ((k >= 2) && (r < mx) && (mx <= 3000) && ((k < 3) || ((rc > r) && (rc <= 3000)))) { //Valores con sentido
+				cal_rest_mv = (float) r; //0 %
+				cal_pers_mv = (float) mx; //100 % personal
+				if (k == 3) { //Tambien llego el record
+					cal_rec_mv = (float) rc;
+				}
+				if (cal_pers_mv > cal_rec_mv) { //El record nunca es menor que el maximo personal
+					cal_rec_mv = cal_pers_mv;
+				}
+				cal_Apply();
+				peak_pct = 0.0f; //Escala nueva
+				store_Save(); //A la flash
+				snprintf(msg, sizeof msg, "cal: reposo %u mV, personal %u mV, record %lu mV (guardado)\r\n", r, mx, (unsigned long) (cal_rec_mv + 0.5f));
+				uart_Print(msg);
+			}
+			else {
+				uart_Print("uso: cal set REPOSO MAXIMO [RECORD]  (mV RMS, reposo < maximo <= 3000). Ej: cal set 15 545\r\n");
+			}
+		}
+		else if (strcmp(arg, "rest") == 0) {
+			cal_Start(CAL_REST);
+		}
+		else if (strcmp(arg, "max") == 0) {
+			cal_Start(CAL_MAX); //100 % personal
+		}
+		else if ((strcmp(arg, "record") == 0) && (strcmp(arg2, "reset") == 0)) { //Borra el record
+			cal_rec_mv = 0.0f;
+			cal_ref = REF_PERS;
+			cal_Apply();
+			store_Save();
+			uart_Print("cal: record borrado; el 100 % vuelve a ser el personal\r\n");
+		}
+		else if (strcmp(arg, "record") == 0) {
+			cal_Start(CAL_REC); //A ver si supera el record
+		}
+		else if ((strcmp(arg, "usar") == 0) && ((strcmp(arg2, "record") == 0) || (strcmp(arg2, "personal") == 0))) { //Cambia sin medir
+			if ((arg2[0] == 'r') && (cal_rec_mv <= cal_rest_mv)) {
+				uart_Print("cal: todavia no hay record (haga cal record)\r\n");
+			}
+			else {
+				cal_ref = (arg2[0] == 'r') ? REF_REC : REF_PERS;
+				cal_Apply();
+				peak_pct = 0.0f; //Escala nueva
+				snprintf(msg, sizeof msg, "cal: 100 %% = %s (%lu mV RMS) hasta volver al menu\r\n", (cal_ref == REF_REC) ? "record" : "personal", (unsigned long) (cal_max_mv + 0.5f));
+				uart_Print(msg);
+			}
 		}
 		else {
-			uart_Print("uso: cal | cal rest | cal max\r\n");
+			uart_Print("uso: cal | cal rest | cal max | cal record | cal usar record|personal | cal record reset | cal set R M [REC]\r\n");
 		}
 	}
 	else if (strcmp(word, "band") == 0) { //Banda en Hz para la fuerza
@@ -2209,6 +3240,38 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		         (joy_last == JOY_UP) ? "arriba" : (joy_last == JOY_DOWN) ? "abajo" : (joy_last == JOY_LEFT) ? "izq" : (joy_last == JOY_RIGHT) ? "der" : "centro",
 		         joy_swap, joy_inv_x, joy_inv_y, (unsigned long) btn_presses);
 		uart_Print(msg);
+	}
+	else if (strcmp(word, "test") == 0) { //Prueba de fuerza desde la terminal
+		if ((n == 2) && (sscanf(arg, "%u", &v) == 1) && (v >= 1) && (v <= 3)) {
+			test_Start((uint8_t) v);
+		}
+		else {
+			uart_Print("uso: test 1..3   (1 = 3 repeticiones, 2 = 5, 3 = 10)\r\n");
+		}
+	}
+	else if (strcmp(word, "rank") == 0) { //Rankings
+		char arg2[12] = ""; //Cual borrar (max o personal); sin nada se borran los dos
+		sscanf(line, "%*s %*s %11s", arg2);
+		if ((strcmp(arg, "clear") == 0) && ((arg2[0] == '\0') || (strcmp(arg2, "max") == 0) || (strcmp(arg2, "personal") == 0))) {
+			if (strcmp(arg2, "personal") != 0) { //"rank clear" o "rank clear max"
+				store.count = 0; //Vacio
+				memset(store.rank, 0, sizeof(store.rank));
+			}
+			if (strcmp(arg2, "max") != 0) { //"rank clear" o "rank clear personal"
+				store.count_pers = 0;
+				memset(store.rank_pers, 0, sizeof(store.rank_pers));
+			}
+			store_Save(); //Se borra tambien en la flash (la calibracion queda igual)
+			uart_Print((arg2[0] == '\0') ? "rank: los dos rankings borrados\r\n" : (arg2[0] == 'm') ? "rank: ranking maximo borrado\r\n" : "rank: ranking personal borrado\r\n");
+		}
+		else if (n == 1) {
+			rank_new[BOARD_MAX] = -1;
+			rank_new[BOARD_PERS] = -1;
+			rank_Print();
+		}
+		else {
+			uart_Print("uso: rank | rank clear | rank clear max|personal\r\n");
+		}
 	}
 	else if (strcmp(word, "zoom") == 0) { //Zoom vertical del modo senal
 		if ((n == 2) && (sscanf(arg, "%u", &v) == 1) && ((v == 1) || (v == 2) || (v == 4))) {

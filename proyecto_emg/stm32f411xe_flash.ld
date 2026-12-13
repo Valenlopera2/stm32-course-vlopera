@@ -32,7 +32,7 @@
 MEMORY
 {
   RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 128K
-  FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 512K
+  FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 384K /* 512K - 128K: el sector 7 (0x08060000) queda para el ranking (main.c, store_Save) */
 }
 
 /* Entry Point */
