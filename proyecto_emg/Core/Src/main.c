@@ -141,9 +141,14 @@
  *   cada uno) en escala logaritmica de 40 dB. Las rayitas punteadas marcan la banda que se usa
  *   para la fuerza (22.5 a 450 Hz). Arriba: la frecuencia mediana (MF).
  * - Menu (mode menu): es la pantalla de inicio. 8 botones: FUERZA, JUEGO, SENAL, FFT, CAL 0%,
- *   CAL 100%, RANKING y DEMO. El joystick mueve la seleccion (el boton seleccionado se ve
+ *   CAL 100%, RANKING y LEDS. El DEMO (simulacion sin electrodos) solo se prende por la
+ *   terminal: demo on|off. El joystick mueve la seleccion (el boton seleccionado se ve
  *   relleno) y el SW (o B1) lo oprime. Desde cualquier otro modo, oprimir el SW vuelve al menu.
  *   En el modo senal, arriba y abajo cambian el zoom.
+ * - LEDS (mode led): pantalla para ver si la tira funciona, como la del examen: los 4 LEDs
+ *   como cuadros (lleno = prendido, vacio = apagado), la letra de su color y el % desde el que
+ *   se prende cada uno, con la fuerza de ahora. Arriba/abajo cambian el brillo y los lados
+ *   prenden o apagan la tira.
  * - Calibracion (CAL 0% y CAL 100%) con su propia pantalla, en 4 pasos:
  *     PREPARADO (1 s) -> LISTO (1 s) -> RELAJA o APRIETA! contando 1, 2, 3 (los 3 s en que se
  *     mide; antes no se mide nada) -> LISTO! con el valor guardado (2.5 s y vuelve al menu).
@@ -249,12 +254,12 @@
  *   STATE_ERROR         (cualquiera)        STATE_IDLE          recuperacion
  *
  * Comandos:
- *   help | info | mode menu|force|game|signal|fft | zoom 1|2|4 | joy | joy swap|invx|invy
+ *   help | info | mode menu|force|game|signal|fft|led | zoom 1|2|4 | joy | joy swap|invx|invy
  *   test 1..3 | rank | rank clear | rank clear max|personal
  *   emg | emg capture | emg dump | fft dump | fft picos | band LO HI | notch on|off
  *   cal | cal rest | cal max | cal record | cal usar record|personal | cal record reset
  *   cal set REPOSO MAXIMO [RECORD]  (calibracion a mano en mV RMS, por si se borra la flash)
- *   sim off|wave|bot | force 0..100 | peak reset | reps reset
+ *   demo on|off | sim off|wave|bot | force 0..100 | peak reset | reps reset
  *   game start | game level 1..5
  *   led on|off | bright 0..100
  *   oled | oled reset
@@ -293,6 +298,7 @@
 #define JOY_REPEAT_EVERY 3U    //Despues repite cada 3 bloques: 0.2 s
 #define BTN_DEBOUNCE_MS  30U   //Espera para confirmar una pulsacion
 #define MENU_ITEMS       8U    //Botones del menu (2 columnas x 4 filas)
+#define MENU_ROWS        4U    //Filas del menu
 #define RANK_SIZE        5U    //Puestos del ranking
 #define NAME_LEN         5U    //Letras del nombre
 #define STORE_ADDR       0x08060000UL //Sector 7 de la flash: ranking y calibracion
@@ -392,7 +398,8 @@ typedef enum {
 	MODE_RESULT, //Resultado de la prueba de fuerza
 	MODE_NAME, //Escribir el nombre (5 letras)
 	MODE_RANK, //Ranking de los 5 mejores
-	MODE_CAL //Calibracion: preparado, listo, cuenta 1-2-3 y resultado
+	MODE_CAL, //Calibracion: preparado, listo, cuenta 1-2-3 y resultado
+	MODE_LEDS //Estado de la tira: los 4 LEDs, su color, desde que % se prenden y el brillo
 } Mode_t;
 
 //Pasos de la pantalla de calibracion
@@ -548,7 +555,7 @@ volatile uint16_t btn_pin = 0; //Cual boton fue: GPIO_PIN_0 (SW) o GPIO_PIN_13 (
 volatile uint32_t btn_tick = 0; //Momento (ms) del flanco [Interrupcion: volatile porque la cambia una interrupcion]
 uint32_t btn_presses = 0; //Pulsaciones confirmadas (comando joy)
 uint8_t menu_sel = 0; //Boton seleccionado del menu (0 a 5)
-const char *menu_names[MENU_ITEMS] = {"FUERZA", "JUEGO", "SENAL", "FFT", "CAL 0%", "CAL 100%", "RANKING", "DEMO"}; //Textos de los botones [Puntero: arreglo de punteros: cada uno guarda la direccion de un texto]
+const char *menu_names[MENU_ITEMS] = {"FUERZA", "JUEGO", "SENAL", "FFT", "CAL 0%", "CAL 100%", "RANKING", "LEDS"}; //Textos de los botones [Puntero: arreglo de punteros: cada uno guarda la direccion de un texto]
 
 //Nivel, prueba de fuerza, nombre y ranking
 Pick_t pick_kind = PICK_GAME; //Que se esta eligiendo en MODE_LEVEL
@@ -707,6 +714,7 @@ void draw_CalPick(void); //Elegir el 100 %: RECORD o PERSONAL
 void cal_Tick(void); //Avanza los pasos de la pantalla de calibracion (cada 20 ms)
 void draw_Cal(void); //Pantalla de calibracion
 void draw_Menu(void); //Pantalla del menu
+void draw_Leds(void); //Pantalla de la tira (como la del examen)
 void draw_Level(void); //Elegir nivel
 void draw_Result(void); //Resultado de la prueba de fuerza
 void draw_Name(void); //Escribir el nombre
@@ -1483,6 +1491,7 @@ int8_t joy_Axis(uint16_t value, uint8_t invert){
 
 /* ui_Move: un paso del joystick, segun la pantalla.
  * Menu: mueve la seleccion en la cuadricula de 2 columnas x 4 filas (da la vuelta en los bordes).
+ * LEDS: arriba/abajo suben o bajan el brillo de a 10 %; izquierda/derecha prenden o apagan la tira.
  * Nivel: arriba/derecha sube, abajo/izquierda baja.
  * Nombre: arriba/abajo cambian la letra, izquierda/derecha cambian de lugar.
  * Modo senal: arriba y abajo cambian el zoom (1, 2, 4).
@@ -1499,12 +1508,24 @@ void ui_Move(Joy_t dir){
 			col = (uint8_t) (1 - col); //Solo hay dos columnas: cambia a la otra
 		}
 		else if (dir == JOY_UP) {
-			row = (uint8_t) ((row + 3) % 4); //Una fila arriba (de la primera pasa a la ultima)
+			row = (uint8_t) ((row + MENU_ROWS - 1) % MENU_ROWS); //Una fila arriba (de la primera pasa a la ultima)
 		}
 		else if (dir == JOY_DOWN) {
-			row = (uint8_t) ((row + 1) % 4); //Una fila abajo
+			row = (uint8_t) ((row + 1) % MENU_ROWS); //Una fila abajo
 		}
 		menu_sel = (uint8_t) (row * 2 + col);
+	}
+	else if (mode == MODE_LEDS) {
+		if ((dir == JOY_UP) && (bright_pct < 100)) {
+			bright_pct = (int16_t) (bright_pct + 10); //Mas brillo
+		}
+		else if ((dir == JOY_DOWN) && (bright_pct > 0)) {
+			bright_pct = (int16_t) (bright_pct - 10); //Menos brillo
+		}
+		else if ((dir == JOY_LEFT) || (dir == JOY_RIGHT)) {
+			led_enabled = (uint8_t) !led_enabled; //Prende o apaga la tira
+		}
+		ws2812_SetBrightness((uint8_t) ((bright_pct * LED_MAX_LEVEL) / 100)); //% a 0..128
 	}
 	else if ((mode == MODE_LEVEL) && (pick_kind == PICK_CAL)) { //Solo hay dos botones: cualquier direccion cambia al otro
 		pick_value = (uint8_t) (3 - pick_value); //1 <-> 2
@@ -1652,11 +1673,11 @@ void menu_Select(uint8_t item){
 		rank_view = BOARD_MAX; //Empieza por el MAXIMO
 		mode = MODE_RANK;
 		break;
-	default: //DEMO: cambia entre la senal real y la simulacion
-		source = (source == SRC_EMG) ? SRC_BOT : SRC_EMG;
+	default: //LEDS: estado de la tira
+		mode = MODE_LEDS;
 		break;
 	}
-	snprintf(msg, sizeof msg, "\r\n[menu] %s%s\r\n> ", menu_names[item], (item == 7) ? ((source == SRC_EMG) ? " no" : " si") : "");
+	snprintf(msg, sizeof msg, "\r\n[menu] %s\r\n> ", menu_names[item]);
 	uart_Print(msg);
 }
 
@@ -1673,6 +1694,9 @@ uint8_t menu_ItemOf(Mode_t m){
 	}
 	if (m == MODE_RANK) {
 		return 6;
+	}
+	if (m == MODE_LEDS) {
+		return 7;
 	}
 	return 0; //Fuerza (y cualquier otro)
 }
@@ -2280,6 +2304,9 @@ void oled_Draw(void){
 	else if (mode == MODE_CAL) {
 		draw_Cal();
 	}
+	else if (mode == MODE_LEDS) {
+		draw_Leds();
+	}
 	else if (game_over) {
 		draw_GameOver();
 	}
@@ -2457,9 +2484,6 @@ void draw_Menu(void){
 
 	for (i = 0; i < MENU_ITEMS; i++) {
 		const char *label = menu_names[i]; //Texto del boton [Puntero: label guarda la direccion del texto]
-		if (i == 7) { //El de DEMO dice si esta prendido
-			label = (source == SRC_EMG) ? "DEMO: NO" : "DEMO: SI";
-		}
 		bx = (int16_t) ((i % 2) ? 66 : 1); //Columna izquierda o derecha
 		by = (int16_t) (17 + (i / 2) * 12); //Filas 17, 29, 41 y 53
 		tw = (int16_t) (strlen(label) * 6 - 1); //Ancho real del texto
@@ -2473,6 +2497,49 @@ void draw_Menu(void){
 		oled_DrawString((int16_t) (bx + (61 - tw) / 2), (int16_t) (by + 2), label, 1); //Texto centrado en el boton
 		oled_SetTextColor(true); //Siempre se deja en normal
 	}
+}
+
+/* Pantalla de la tira (bicolor), como la del examen:
+ *   AMARILLO fila 0   TIRA LED                  ON  (u OFF)
+ *   AMARILLO fila 8   fuerza 72%          luz 30%
+ *   AZUL filas 18-37  [##] [##] [  ] [  ]   4 cuadros: lleno = encendido, vacio = apagado
+ *   AZUL fila 40       V    A    N    R     color de cada LED (el que tendria al prenderse)
+ *   AZUL fila 49      10%  35%  60%  85%    desde que fuerza se prende cada uno
+ *   AZUL fila 57      arr/ab luz  <> on/off
+ * Lo que se ve es lo que se le mando a la tira: si la tira no prende igual, el problema esta
+ * en el cable, el diodo o la alimentacion de 5 V, no en el programa */
+void draw_Leds(void){
+	const char color_names[8] = {'-', 'A', 'V', 'C', 'R', 'M', 'N', 'B'}; //Indice = 4*R + 2*G + B: azul, verde, cian, rojo, magenta, naranja/amarillo, blanco
+	char txt[24]; //Textos
+	uint8_t i; //LED
+	uint8_t r, g, b; //Color que se le mando al LED
+	uint8_t code; //Que colores tiene (0 a 7)
+	uint8_t on; //1: el LED esta prendido
+	int16_t x0; //Columna donde empieza el cuadro
+
+	oled_DrawString(0, 0, "TIRA LED", 1);
+	oled_DrawString((int16_t) (led_enabled ? 116 : 110), 0, led_enabled ? "ON" : "OFF", 1); //Arriba a la derecha
+	snprintf(txt, sizeof txt, "fuerza %u%%", (unsigned) (force_pct + 0.5f));
+	oled_DrawString(0, 8, txt, 1);
+	snprintf(txt, sizeof txt, "luz %d%%", bright_pct);
+	oled_DrawString((int16_t) (OLED_WIDTH - (strlen(txt) * 6)), 8, txt, 1); //Brillo a la derecha
+
+	for (i = 0; i < 4; i++) { //Un cuadro por LED
+		ws2812_GetPixel(i, &r, &g, &b); //El color que se le mando [Puntero: &r = le paso la direccion de r, no una copia; &g = le paso la direccion de g, no una copia; &b = le paso la direccion de b, no una copia]
+		on = (uint8_t) (((r | g | b) != 0) && (bright_pct > 0)); //Prendido si tiene algun color y hay brillo
+		code = (uint8_t) (((bar_colors[i][0] > 60) ? 4 : 0) + ((bar_colors[i][1] > 60) ? 2 : 0) + ((bar_colors[i][2] > 60) ? 1 : 0)); //Su color en la barra
+		x0 = (int16_t) ((128 - (4 * 30 - 6)) / 2 + i * 30); //Cuadros de 24 px con 6 px de separacion, centrados
+		if (on) { //Encendido: cuadro lleno
+			oled_FillRect(x0, 18, 24, 20, true);
+		}
+		else { //Apagado: solo el borde
+			oled_DrawRect(x0, 18, 24, 20);
+		}
+		oled_DrawChar((int16_t) (x0 + 10), 40, color_names[code], 1); //Letra del color debajo
+		snprintf(txt, sizeof txt, "%u%%", (unsigned) (bar_thresholds[i] + 0.5f));
+		oled_DrawString((int16_t) (x0 + (24 - (int16_t) (strlen(txt) * 6 - 1)) / 2), 49, txt, 1); //Desde que % se prende
+	}
+	draw_Centered(57, "arr/ab luz  <> on/off", 1);
 }
 
 /* Calibracion (bicolor):
@@ -3033,6 +3100,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           "  mode signal          OLED con la senal de PA0 (osciloscopio, 0.53 s)\r\n"
 		           "  zoom 1|2|4           zoom vertical del modo signal\r\n"
 		           "  mode fft             OLED con el espectro de 0 a 480 Hz\r\n"
+		           "  mode led             OLED con el estado de la tira (4 LEDs, color, brillo)\r\n"
 		           " EMG (PA0)\r\n"
 		           "  emg                  RMS de la banda, fuerza, frecuencia mediana, DC y saturacion\r\n"
 		           "  cal                  muestra la calibracion\r\n"
@@ -3048,6 +3116,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           "  fft dump             manda el espectro de la captura: Hz,uV RMS\r\n"
 		           "  fft picos            los picos principales del espectro (Hz y dB)\r\n"
 		           " Simulacion\r\n"
+		           "  demo on|off          DEMO: simulacion sin electrodos (dice SIM) / senal real\r\n"
 		           "  sim off              vuelve a la senal del EMG\r\n"
 		           "  sim wave             sube y baja sola (6 s)\r\n"
 		           "  sim bot              en el juego sigue la zona como un paciente\r\n"
@@ -3079,7 +3148,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		snprintf(msg, sizeof msg, "OLED (0x3C, I2C1 PB6 PB7): %s\r\n", oled_fault ? "NO responde (reintenta cada 1 s)" : "conectada");
 		uart_Print(msg);
 		snprintf(msg, sizeof msg, "Tira: %s, brillo %d %%   Modo: %s   Fuente: %s\r\n", led_enabled ? "on" : "off", bright_pct,
-		         (mode == MODE_FORCE) ? "force" : (mode == MODE_GAME) ? "game" : (mode == MODE_SIGNAL) ? "signal" : (mode == MODE_FFT) ? "fft" : "menu u otra",
+		         (mode == MODE_FORCE) ? "force" : (mode == MODE_GAME) ? "game" : (mode == MODE_SIGNAL) ? "signal" : (mode == MODE_FFT) ? "fft" : (mode == MODE_LEDS) ? "led" : "menu u otra",
 		         source_names[source]);
 		uart_Print(msg);
 		snprintf(msg, sizeof msg, "Fuerza: %u %%   Maximo: %u %%   Repeticiones: %u\r\n", (unsigned) (force_pct + 0.5f),
@@ -3319,8 +3388,12 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			mode = MODE_FFT;
 			uart_Print("mode: fft (espectro de 0 a 480 Hz)\r\n");
 		}
+		else if (strcmp(arg, "led") == 0) {
+			mode = MODE_LEDS;
+			uart_Print("mode: led (estado de la tira)\r\n");
+		}
 		else {
-			uart_Print("uso: mode menu|force|game|signal|fft\r\n");
+			uart_Print("uso: mode menu|force|game|signal|fft|led\r\n");
 		}
 	}
 	else if (strcmp(word, "sim") == 0) { //Fuente simulada
@@ -3338,6 +3411,19 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		}
 		else {
 			uart_Print("uso: sim off|wave|bot   (o force 0..100)\r\n");
+		}
+	}
+	else if (strcmp(word, "demo") == 0) { //DEMO: simulacion sin electrodos (ya no esta en el menu)
+		if (strcmp(arg, "on") == 0) {
+			source = SRC_BOT; //En el juego sigue la zona; en lo demas sube y baja
+			uart_Print("demo: on (simulacion, la pantalla dice SIM)\r\n");
+		}
+		else if (strcmp(arg, "off") == 0) {
+			source = SRC_EMG;
+			uart_Print("demo: off (senal real de PA0)\r\n");
+		}
+		else {
+			uart_Print("uso: demo on|off\r\n");
 		}
 	}
 	else if (strcmp(word, "force") == 0) { //Valor fijo

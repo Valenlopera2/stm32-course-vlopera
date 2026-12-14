@@ -57,7 +57,9 @@ Verificado en el computador con señales conocidas: FFT contra DFT directa (erro
 - Cada 66,7 ms se promedian las 256 lecturas de cada eje. Por debajo de 1000 cuentas o por encima de 3000 cuenta como movido; en medio es zona muerta. Un movimiento = un paso; sostenido repite cada 0,2 s después de 0,4 s.
 - **El programa arranca siempre en el menú.**
 - **SW (o B1)**: en el menú oprime el botón seleccionado; en cualquier otro modo vuelve al menú. En el modo señal, arriba/abajo cambian el zoom.
-- Menú (2 × 4): FUERZA, JUEGO, SEÑAL, FFT, CAL 0 % (cal rest), CAL 100 % (RECORD o PERSONAL), RANKING y DEMO (simulación sin electrodos, sí/no).
+- Menú (2 × 4): FUERZA, JUEGO, SEÑAL, FFT, CAL 0 % (cal rest), CAL 100 % (RECORD o PERSONAL), RANKING y LEDS.
+- **DEMO** (simulación sin electrodos) ya no está en el menú: se prende y apaga por la terminal con `demo on` / `demo off`. Arriba a la derecha la pantalla dice `SIM` mientras está prendido.
+- **LEDS** (`mode led`): para ver si la tira funciona, como en el examen. Los 4 LEDs como cuadros (lleno = prendido, vacío = apagado), la letra de su color (V verde, A azul, N naranja, R rojo), el % de fuerza desde el que se prende cada uno (10, 35, 60, 85 %), la fuerza de ahora y el brillo. Arriba/abajo cambian el brillo de a 10 %; los lados prenden o apagan la tira. Lo que se ve es lo que se le mandó a la tira: si un LED sale lleno en la pantalla y no prende de verdad, el problema es de cableado, diodo o 5 V, no del programa.
 - **FUERZA** y **JUEGO** piden primero el nivel (arriba/abajo, botón para arrancar):
   - Juego: nivel 1 a 5 (zona de 30 % a 14 %).
   - Prueba de fuerza: nivel 1 = 3 repeticiones, 2 = 5, 3 = 10. En esa misma pantalla, **izquierda/derecha** escoge con qué se compara la fuerza: `< vs PERSONAL >` o `< vs RECORD >` (si ya hay récord). La pantalla de fuerza lo muestra a la derecha (`vs PERSONAL` / `vs RECORD`) en vez de las repeticiones; durante la prueba las repeticiones van en el título (`PRUEBA N1 2/3`).
@@ -145,7 +147,7 @@ El comando `oled` muestra cuadros enviados, errores, recuperaciones y watchdogs.
 |---|---|---|
 | General | `help` | Lista de comandos |
 | | `info` | Relojes, pantalla, tira, modo y fuerza |
-| | `mode menu\|force\|game\|signal\|fft` | Qué muestra la pantalla |
+| | `mode menu\|force\|game\|signal\|fft\|led` | Qué muestra la pantalla |
 | Prueba y ranking | `test 1..3` | Prueba de fuerza de 3, 5 o 10 repeticiones |
 | | `rank` / `rank clear [max\|personal]` | Ver los dos rankings / borrar los dos o solo uno (también de la flash; la calibración no se toca) |
 | Joystick | `joy` | VRX, VRY (cuentas y mV), dirección, pulsaciones |
@@ -162,7 +164,8 @@ El comando `oled` muestra cuadros enviados, errores, recuperaciones y watchdogs.
 | | `emg dump` | Manda la captura: `muestra,cuentas,mV` |
 | | `fft dump` | Manda el espectro de la captura: `Hz,uV RMS` |
 | | `fft picos` | Los picos marcados en la pantalla (Hz y dB) |
-| Simulación | `sim off` | Vuelve a la señal del EMG |
+| Simulación | `demo on\|off` | DEMO: simulación sin electrodos (la pantalla dice SIM) / vuelve a la señal real |
+| | `sim off` | Vuelve a la señal del EMG |
 | | `sim wave` | Sube y baja sola (6 s) |
 | | `sim bot` | En el juego sigue la zona como un paciente |
 | | `force 0..100` | Valor fijo en % |
