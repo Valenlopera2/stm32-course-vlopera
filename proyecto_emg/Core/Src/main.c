@@ -21,10 +21,10 @@
  * Valentina Lopera Urrego
  * Proyecto final Taller V: electromiografo (sEMG) con STM32F411
  *
- * ETAPA 2: la senal del EMG entra por PA0. El ADC1 la muestrea a 3840 Hz (disparado por el
- * TIM2) y el DMA la guarda sola en un buffer. Cada 256 muestras nuevas (66.7 ms) se calcula
- * la FFT de las ultimas 512 y de ahi sale la fuerza. Para probar sin electrodos queda el
- * DEMO (comando demo on|off): es la unica simulacion que se puede prender.
+ * QUE HACE: la senal del EMG entra por PA0. El ADC1 la muestrea a 3840 Hz (lo dispara el
+ * TIM2) y el DMA la guarda sola en un buffer. Cada 256 muestras nuevas (66.7 ms) calculo
+ * la FFT de las ultimas 512 y de ahi saco la fuerza. Para probar sin electrodos esta el
+ * DEMO (comando demo on|off), que simula una persona.
  *
  * HARDWARE
  * - Tarjeta Nucleo STM32F411RE a 100 MHz (PLL alimentado por el HSI).
@@ -71,13 +71,13 @@
  *   Flash con 3 estados de espera (FLASH_LATENCY_3) y regulador en escala 1.
  *
  * - TIM3 interrumpe cada 20 ms (50 Hz): "tick" de la aplicacion. En cada tick se calcula la
- *   fuerza (por ahora simulada), se suaviza, se actualiza el pico, las repeticiones, el juego
+ *   fuerza (la que sale de la FFT o del demo), se suaviza, se actualiza el pico, las repeticiones, el juego
  *   y la tira. Cada 3 ticks (60 ms) se pide un cuadro nuevo de la OLED; como mandarlo tarda
  *   ~100 ms a 100 kHz, quedan ~10 cuadros por segundo.
  *
  * - OLED: el cuadro se dibuja en un framebuffer de 1024 bytes y se manda una pagina
  *   (128 bytes, ~12 ms a 100 kHz) por cada pasada de la FSM, asi nunca bloquea mucho tiempo.
- *   PROTECCION CONTRA PAUSAS (lo que fallo en el examen):
+ *   PARA QUE LA PANTALLA NUNCA SE QUEDE CONGELADA:
  *     1. Cada pagina revisa si salio. Si el I2C falla, se levanta oled_fault y se deja de
  *        dibujar hasta recuperar la pantalla.
  *     2. Recuperacion (STATE_OLED_RECOVER): HAL_I2C_DeInit, 9 pulsos de SCL para soltar el
@@ -93,7 +93,7 @@
  *       - Si se desconecta y conecta tan rapido que el I2C no alcanza a fallar, la pantalla
  *         queda apagada y con su configuracion de fabrica; el punto 4 la arregla en menos
  *         de 0.5 s.
- *     5. La pantalla va sola en el I2C1 (en el examen compartia el bus con el MPU6050).
+ *     5. La pantalla va sola en el I2C1: nadie mas usa ese bus.
  *   El comando oled muestra los errores y las recuperaciones que han ocurrido.
  *
  * - ADC1 + TIM2 + DMA (la senal del EMG y el joystick):
@@ -149,9 +149,8 @@
  *     emg       = la senal real de PA0 (al arrancar; demo off)
  *     demo on   = simulacion: en el juego sigue la zona como lo haria un paciente (con algo
  *                 de error) y en lo demas sube y baja sola (6 s). La pantalla dice SIM.
- *   (Los comandos sim y force de la etapa 1 se quitaron: solo queda demo on|off.)
  *   La fuerza pasa por un filtro EMA (promedio exponencial): force += ALPHA x (raw - force).
- *   Eso es lo que quita el "temblor" de los niveles intermedios que se veia en Taller IV.
+ *   Asi el numero y la barra no tiemblan en los niveles intermedios.
  *
  * - La OLED es BICOLOR: las filas 0 a 15 se ven amarillas y las 16 a 63 azules (es el
  *   mismo SSD1306, solo cambia el color del vidrio). Por eso todo el texto pequeno va arriba
@@ -172,7 +171,7 @@
  *   terminal: demo on|off. El joystick mueve la seleccion (el boton seleccionado se ve
  *   relleno) y el SW (o B1) lo oprime. Desde cualquier otro modo, oprimir el SW vuelve al menu.
  *   En el modo senal, arriba y abajo cambian el zoom.
- * - LEDS (mode led): pantalla para ver si la tira funciona, como la del examen: los 4 LEDs
+ * - LEDS (mode led): pantalla para ver si la tira funciona: los 4 LEDs
  *   como cuadros (lleno = prendido, vacio = apagado), la letra de su color y el % desde el que
  *   se prende cada uno, con la fuerza de ahora. Arriba/abajo cambian el brillo y los lados
  *   prenden o apagan la tira.
@@ -237,7 +236,7 @@
  *     3. Una pulsacion = un EV_BUTTON: despues de aceptar una, el boton queda "desarmado"
  *        hasta que se SUELTE (los dos pines en 1 durante 60 ms seguidos), y ademas entre dos
  *        pulsaciones aceptadas debe haber al menos 250 ms. Asi los rebotes largos del
- *        joystick (o dejarlo oprimido) ya no cuentan como dos pulsaciones.
+ *        joystick (o dejarlo oprimido) cuentan como una sola pulsacion.
  * - Modo juego (mode game): "mantente en la zona". La zona objetivo avanza de derecha a
  *   izquierda; la bolita es la fuerza de la persona. Se alterna CONTRAER (zona arriba) y
  *   RELAJAR (zona abajo). Si en una contraccion la bolita pasa al menos 60% del tiempo dentro
@@ -247,11 +246,11 @@
  *   125 % del techo (GAME_TOL_PCT). Ej: zona 30-50 % -> vale de 22.5 % a 62.5 %.
  * - Repeticiones: una repeticion es subir de REP_ON (25%) y volver a bajar de REP_OFF (12%).
  *   Las dos rayas distintas (histeresis) evitan que el ruido cuente repeticiones de mas.
- * - Tira LED: los 4 LEDs son una barra (verde, azul, amarillo, rojo, como en Taller IV).
+ * - Tira LED: los 4 LEDs son una barra (verde, azul, naranja, rojo).
  *   En el juego todos toman el color del estado: verde = dentro de la zona, azul = falta
  *   fuerza, rojo = se paso.
  *
- * - USART2 a 115200 8N1 con DMA (igual que en el examen):
+ * - USART2 a 115200 8N1 con DMA:
  *   Recepcion: dos bloques de 32 bytes (A y B) que se turnan ("ping-pong") con DMA1 stream 5.
  *   Transmision: uart_Print() solo copia el texto a tx_fill; uart_Flush() lo pasa al DMA1
  *   stream 6 y la CPU sigue.
@@ -401,7 +400,7 @@
 #define LEVEL_MAX        5U    //Nivel mas alto
 
 //Estados de la FSM (el QUE): en cual de estos esta el programa lo dice current_state
-typedef enum {
+typedef enum { //Los estados de la maquina de estados (FSM)
 	STATE_IDLE, //Reposo: espera un evento sin hacer nada mas (no bloquea)
 	STATE_RX, //Procesa un bloque recibido por DMA: eco, armado de lineas y comandos
 	STATE_FFT, //Procesa 256 muestras nuevas del EMG: FFT, fuerza, frecuencia mediana
@@ -415,10 +414,10 @@ typedef enum {
 	STATE_OLED_RECOVER, //Suelta el bus, reinicia el I2C1 y la pantalla
 	STATE_ERROR, //Estado invalido: se recupera hacia STATE_IDLE
 	NUM_STATES //Centinela: cantidad de estados, sirve para validar el rango
-} State_t;
+} State_t; //State_t: el tipo de current_state
 
 //Eventos de la FSM: cada bandera que se encuentra levantada se convierte en uno de estos
-typedef enum {
+typedef enum { //Los eventos: lo que despierta a la FSM
 	EV_NONE, //No ha ocurrido nada
 	EV_RX_BLOCK, //El DMA de la UART entrego un bloque de bytes
 	EV_ADC_BLOCK, //El DMA del ADC lleno una mitad del buffer (256 muestras)
@@ -429,10 +428,10 @@ typedef enum {
 	EV_OLED_FAULT, //La pantalla fallo y ya toca intentar recuperarla
 	EV_OLED_PAGE, //Quedan paginas del cuadro por mandar
 	EV_FRAME_TICK //Toca dibujar un cuadro nuevo
-} Event_t;
+} Event_t; //Event_t: lo que devuelve get_next_event
 
 //Modos de la pantalla (comando mode)
-typedef enum {
+typedef enum { //Las pantallas que se pueden mostrar
 	MODE_FORCE, //Medidor de fuerza: numero, barra de cuadritos y flechita del maximo
 	MODE_GAME, //Juego de rehabilitacion "mantente en la zona"
 	MODE_SIGNAL, //La senal de PA0 en el tiempo (osciloscopio)
@@ -444,35 +443,35 @@ typedef enum {
 	MODE_RANK, //Ranking de los 5 mejores
 	MODE_CAL, //Calibracion: preparado, listo, cuenta 1-2-3 y resultado
 	MODE_LEDS //Estado de la tira: los 4 LEDs, su color, desde que % se prenden y el brillo
-} Mode_t;
+} Mode_t; //Mode_t: el tipo de mode
 
 //Pasos de la pantalla de calibracion
-typedef enum {
+typedef enum { //Los pasos de la pantalla de calibracion
 	CPH_READY, //"PREPARADO" (1 s, no mide)
 	CPH_SET, //"LISTO" (1 s, no mide)
 	CPH_MEASURE, //"RELAJA" o "APRIETA!" con la cuenta 1, 2, 3 (3 s midiendo)
 	CPH_DONE //"LISTO!" con el resultado (2.5 s y vuelve al menu)
-} CalPhase_t;
+} CalPhase_t; //CalPhase_t: el tipo de cal_phase
 
 //Que nivel se esta eligiendo en MODE_LEVEL
-typedef enum {
+typedef enum { //Lo que se elige en la pantalla de nivel
 	PICK_GAME, //Nivel del juego (1 a 5)
 	PICK_TEST, //Nivel de la prueba de fuerza (1 a 3)
 	PICK_CAL //Cual 100 %: 1 = RECORD, 2 = PERSONAL
-} Pick_t;
+} Pick_t; //Pick_t: el tipo de pick_kind
 
 //Un puesto del ranking (12 bytes)
-typedef struct {
+typedef struct { //Un puesto del ranking
 	char name[NAME_LEN + 1]; //Nombre de 5 letras + '\0'
 	uint8_t level; //Nivel de la prueba (1 a 3)
 	uint8_t pct; //Maximo en % de su 100 % (sin el tope de 100: puede pasar si supero su 100 %)
 	uint16_t mv; //Maximo en mV RMS de la banda (con esto se ordena)
 	uint16_t pad; //Relleno: el struct queda de 12 bytes (3 palabras de 32 bits)
-} Rank_t;
+} Rank_t; //Rank_t: nombre, nivel y marca de una persona
 
 //Todo lo que se guarda en la flash (152 bytes = 38 palabras de 32 bits).
 //Las 21 primeras palabras estan en el mismo lugar que en la version RKN2 (y las 19 primeras que en RKN1)
-typedef struct {
+typedef struct { //Todo lo que se guarda en la flash
 	uint32_t magic; //STORE_MAGIC si hay datos validos
 	uint32_t count; //Puestos ocupados del ranking MAXIMO (0 a 5)
 	Rank_t rank[RANK_SIZE]; //Ranking MAXIMO ordenado por mV, del mejor al peor
@@ -483,49 +482,49 @@ typedef struct {
 	uint32_t count_pers; //Puestos ocupados del ranking PERSONAL (0 a 5)
 	Rank_t rank_pers[RANK_SIZE]; //Ranking PERSONAL ordenado por %, del mejor al peor
 	uint32_t check; //Suma de las 37 palabras anteriores: si no coincide, los datos estan danados
-} Store_t;
+} Store_t; //Store_t: 38 palabras de 32 bits
 _Static_assert(sizeof(Store_t) == 152, "Store_t debe medir 152 bytes (38 palabras)"); //El compilador revisa el tamano
 
 //Hacia donde se movio el joystick
-typedef enum {
+typedef enum { //Las direcciones del joystick
 	JOY_NONE, //Al centro
 	JOY_UP, //Arriba
 	JOY_DOWN, //Abajo
 	JOY_LEFT, //Izquierda
 	JOY_RIGHT //Derecha
-} Joy_t;
+} Joy_t; //Joy_t: el tipo de joy_last
 
 //De donde sale la fuerza
-typedef enum {
-	SRC_WAVE, //Onda que sube y baja sola (ya no tiene comando: quedo de la etapa 1)
+typedef enum { //De donde sale la fuerza
+	SRC_WAVE, //Onda que sube y baja sola (no tiene comando: sirve para pruebas internas)
 	SRC_BOT, //Sigue la zona del juego con algo de error
-	SRC_MANUAL, //Valor fijo (ya no tiene comando: quedo de la etapa 1)
+	SRC_MANUAL, //Valor fijo (no tiene comando: sirve para pruebas internas)
 	SRC_EMG //La senal real del EMG por PA0
-} Source_t;
+} Source_t; //Source_t: el tipo de source
 
 //Calibracion en curso (comandos cal rest y cal max)
-typedef enum {
+typedef enum { //Que calibracion se esta midiendo
 	CAL_NONE, //No se esta calibrando
 	CAL_REST, //Promediando el RMS en reposo
 	CAL_MAX, //Buscando el RMS maximo: 100 % PERSONAL (la fuerza de hoy)
 	CAL_REC //Buscando el RMS maximo: 100 % RECORD (solo cambia si se supera)
-} Cal_t;
+} Cal_t; //Cal_t: el tipo de cal_mode
 
 //Cual 100 % se usa para la fuerza en %
-typedef enum {
+typedef enum { //Con cual 100 % se compara
 	REF_PERS, //El personal (la ultima cal max)
 	REF_REC //El record (el maximo medido hasta ahora)
-} CalRef_t;
+} CalRef_t; //CalRef_t: el tipo de cal_ref
 
 //Que se esta mandando por la UART con los comandos de dump
-typedef enum {
+typedef enum { //Lo que se manda por partes por la terminal
 	DUMP_NONE, //Nada
 	DUMP_RAW, //emg dump: las 512 muestras capturadas
 	DUMP_FFT //fft dump: los 257 bins del espectro capturado
-} Dump_t;
+} Dump_t; //Dump_t: el tipo de dump_mode
 
 //Un tramo de la zona del juego: desde start (en pixeles del "mundo") y len pixeles de largo
-typedef struct {
+typedef struct { //Un tramo de la zona del juego
 	int32_t start; //Pixel del mundo donde empieza
 	int16_t len; //Largo en pixeles (= ticks, porque la zona avanza 1 pixel por tick)
 	uint8_t lo; //Piso de la zona en %
@@ -534,7 +533,7 @@ typedef struct {
 	uint8_t evaluated; //1 cuando ya se califico (la bolita lo paso completo)
 	uint16_t ticks_total; //Ticks calificados (sin el tiempo de gracia)
 	uint16_t ticks_in; //De esos, cuantos con la bolita dentro de la zona
-} Segment_t;
+} Segment_t; //Segment_t: el tipo de cada tramo
 
 //Handles de la HAL: cada uno es una "ficha" con la configuracion de un periferico.
 //Son globales porque los vectores de stm32f4xx_it.c tambien los usan (con extern)
@@ -704,7 +703,7 @@ uint32_t oled_watchdogs = 0; //Veces que salto el watchdog del cuadro (comando o
 //Estado de la aplicacion
 Mode_t mode = MODE_MENU; //Modo de la pantalla: siempre arranca en el menu
 Source_t source = SRC_EMG; //De donde sale la fuerza: al arrancar, de la senal real
-float manual_pct = 0.0f; //Valor fijo de SRC_MANUAL (sin comando desde que se quito force)
+float manual_pct = 0.0f; //Valor fijo de SRC_MANUAL (no tiene comando)
 float force_raw = 0.0f; //Fuerza que llega en cada tick (sin suavizar), en %
 float force_pct = 0.0f; //Fuerza suavizada con el EMA, en % (la que se muestra)
 float peak_pct = 0.0f; //Maximo de la sesion (la rayita sobre la barra)
@@ -730,7 +729,7 @@ uint8_t game_over = 0; //1: termino la sesion, se muestra el resumen
 uint8_t trail[PLAYER_X]; //Filas de la estela (las ultimas 24 posiciones de la bolita)
 uint8_t trail_head = 0; //Donde va la siguiente posicion de la estela
 
-//Colores de los 4 LEDs en el modo fuerza, como en Taller IV: verde, azul, amarillo, rojo
+//Colores de los 4 LEDs en el modo fuerza: verde, azul, naranja, rojo
 const uint8_t bar_colors[4][3] = {{0, 255, 0}, {0, 0, 255}, {255, 160, 0}, {255, 0, 0}}; //Verde, azul, naranja, rojo: el color de cada LED de la barra (R, G, B)
 const float bar_thresholds[4] = {10.0f, 35.0f, 60.0f, 85.0f}; //% desde el que se prende cada LED
 const uint8_t level_width[LEVEL_MAX + 1] = {0, 30, 26, 22, 18, 14}; //Ancho de la zona por nivel (%); el 0 no se usa
@@ -783,7 +782,7 @@ void draw_CalPick(void); //Elegir el 100 %: RECORD o PERSONAL
 void cal_Tick(void); //Avanza los pasos de la pantalla de calibracion (cada 20 ms)
 void draw_Cal(void); //Pantalla de calibracion
 void draw_Menu(void); //Pantalla del menu
-void draw_Leds(void); //Pantalla de la tira (como la del examen)
+void draw_Leds(void); //Pantalla de la tira: cuales LEDs estan prendidos y de que color
 void draw_Level(void); //Elegir nivel
 void draw_Result(void); //Resultado de la prueba de fuerza
 void draw_Name(void); //Escribir el nombre
@@ -830,7 +829,7 @@ void Error_Handler(void); //Si algo de la configuracion falla, se queda aqui
 
 //Main
 
-int main(void){
+int main(void){ //Aqui empieza el programa
 	Event_t current_event = EV_NONE; //Evento que se evalua en cada pasada
 
 	// Configurando todo el hardware, en orden
@@ -1061,7 +1060,7 @@ int main(void){
  * Las muestras del EMG van de segundas: la FSM tiene 66 ms para leer una mitad antes de que
  * el DMA vuelva a escribir encima.
  * La pantalla va de ultima porque es lo mas lento y lo menos urgente. */
-Event_t get_next_event(void){
+Event_t get_next_event(void){ //Mira las banderas y devuelve el evento mas urgente
 	uint32_t now = HAL_GetTick(); //Milisegundos desde que arranco
 
 	if (rx_ready[rx_read_index] == 1) { //El DMA ya termino el bloque que le toca a la FSM [Interrupcion: bandera que cambia una interrupcion: rx_ready]
@@ -1131,7 +1130,7 @@ Event_t get_next_event(void){
 /* app_Tick: lo que se hace cada 20 ms (STATE_TICK).
  * Calcula la fuerza, actualiza el maximo y las repeticiones, avanza el juego y cuenta los
  * ticks para levantar la bandera de un cuadro nuevo cada 60 ms */
-void app_Tick(void){
+void app_Tick(void){ //Lo que se hace cada 20 ms (tick del TIM3)
 	force_Update(); //force_raw (simulada) y force_pct (suavizada)
 	if (force_pct > peak_pct) { //Nuevo maximo de la sesion
 		peak_pct = force_pct; //La flechita se mueve hasta aqui
@@ -1161,12 +1160,12 @@ void app_Tick(void){
 	}
 }
 
-/* force_Update: de donde sale la fuerza en esta etapa (simulacion) y el filtro EMA.
+/* force_Update: de donde sale la fuerza (EMG real o demo) y el filtro EMA.
  * EMA (promedio movil exponencial): cada tick la fuerza mostrada se acerca un 30 % a la nueva.
  *   force_pct = force_pct + ALPHA x (force_raw - force_pct)
  * Con ALPHA = 0.3 y un tick de 20 ms, la constante de tiempo es ~ 20 ms / 0.3 = 67 ms:
  * quita el temblor pero sigue rapido a la persona */
-void force_Update(void){
+void force_Update(void){ //Calcula la fuerza de este tick y la suaviza
 	float t; //Tiempo en la onda (0 a 1)
 	float target; //A donde quiere llegar el bot
 	Segment_t *seg; //Tramo que el bot esta mirando [Puntero: seg guarda la direccion de un tramo]
@@ -1212,7 +1211,7 @@ void force_Update(void){
  * 4. Potencia en la banda (sin los multiplos de 60 Hz) -> RMS en mV -> fuerza en %.
  * 5. Frecuencia mediana: donde la potencia acumulada llega a la mitad.
  * 6. Calibracion y captura, si se pidieron por la terminal. */
-void emg_Process(void){
+void emg_Process(void){ //Procesa 256 muestras nuevas: FFT, RMS y fuerza
 	uint8_t block = adc_block; //Mitad que se lleno (se copia ya, por si llega otra) [Interrupcion: bandera que cambia una interrupcion: adc_block]
 	const uint16_t *src = &adc_buf[block * ADC_HALF * ADC_CH]; //Primera tripleta de esa mitad [Puntero: src guarda la direccion de la primera muestra nueva]
 	uint16_t i; //Contador de muestras y bins
@@ -1352,7 +1351,7 @@ void emg_Process(void){
 
 /* fft_Init: tablas de los factores de giro W = e^(-j 2 pi k / N) y la ventana de Hann.
  * Se calculan una sola vez al arrancar (cosf y sinf son lentas para llamarlas en cada FFT) */
-void fft_Init(void){
+void fft_Init(void){ //Llena las tablas de la FFT y de la ventana de Hann
 	uint16_t k; //Contador
 	float sum2 = 0.0f; //Suma de hann^2
 
@@ -1370,7 +1369,7 @@ void fft_Init(void){
 /* bin_Used: decide si el bin k suma en la fuerza.
  * Con el notch encendido se saltan los multiplos de 8 (60, 120, 180... Hz) y el bin de cada
  * lado, porque la ventana de Hann reparte cada tono de la red en 3 bins */
-uint8_t bin_Used(uint16_t k){
+uint8_t bin_Used(uint16_t k){ //1 si el bin k cuenta para la fuerza
 	uint16_t r = (uint16_t) (k % MAINS_BIN); //Distancia al multiplo de 8 de abajo
 	if ((k < band_lo_bin) || (k > band_hi_bin)) { //Fuera de la banda
 		return 0; //Este bin no cuenta
@@ -1436,7 +1435,7 @@ void fft_Compute(float *re, float *im){ //[Puntero: re e im son punteros: guarda
  *          durante 3 s (la persona apretando lo mas fuerte que pueda) -> es el 100 % PERSONAL.
  * cal record: mide igual, pero el 100 % pasa a ser el RECORD, que solo cambia si se supera.
  * En los dos, si se supera el record, el record sube */
-void cal_Update(void){
+void cal_Update(void){ //Suma la ventana a la calibracion y la termina a los 3 s
 	char msg[96]; //Texto de respuesta
 
 	if ((cal_mode == CAL_NONE) || (cal_phase != CPH_MEASURE)) { //Nada que hacer (o todavia en preparado / listo)
@@ -1467,18 +1466,18 @@ void cal_Update(void){
 			if (cal_mode == CAL_MAX) { //PERSONAL: lo de hoy es el 100 %
 				cal_pers_mv = cal_peak; //Lo de hoy es el 100 % personal
 				cal_ref = REF_PERS; //El 100 % vuelve a ser el personal
-				snprintf(msg, sizeof msg, "cal max: %lu mV RMS = tu 100 %% personal%s\r\n> ", (unsigned long) (cal_peak + 0.5f),
+				snprintf(msg, sizeof msg, "cal max: %lu mV RMS = tu 100 %% personal%s\r\n> ", (unsigned long) (cal_peak + 0.5f), //Arma el texto con el resultado
 				         cal_new_rec ? " (y nuevo record!)" : ""); //Arma el texto
 			}
 			else { //RECORD: solo sube si se supero; la fuerza sigue contra el personal
-				snprintf(msg, sizeof msg, "cal record: hoy %lu mV RMS, record %lu mV RMS%s\r\n> ", (unsigned long) (cal_peak + 0.5f),
+				snprintf(msg, sizeof msg, "cal record: hoy %lu mV RMS, record %lu mV RMS%s\r\n> ", (unsigned long) (cal_peak + 0.5f), //Arma el texto con el resultado
 				         (unsigned long) (cal_rec_mv + 0.5f), cal_new_rec ? " (NUEVO!)" : ""); //Arma el texto
 			}
 			cal_result_mv = cal_peak; //Para mostrarlo en la pantalla
 			cal_ok = 1; //Calibracion valida: se guarda
 		}
 		else { //CAL_MAX sin contraccion: no se cambia nada
-			snprintf(msg, sizeof msg, "cal max: muy parecido al reposo (%lu mV). No se cambio; apriete mas y repita\r\n> ",
+			snprintf(msg, sizeof msg, "cal max: muy parecido al reposo (%lu mV). No se cambio; apriete mas y repita\r\n> ", //Arma el aviso: no se guardo
 			         (unsigned long) (cal_peak + 0.5f)); //Arma el texto
 			cal_result_mv = cal_peak; //Para mostrarlo en la pantalla
 			cal_ok = 0; //No sirvio: no se cambia nada
@@ -1500,18 +1499,18 @@ void cal_Update(void){
  * El dump completo son 512 o 257 lineas; si se mandara todo de una vez, la FSM se quedaria
  * esperando a la UART. Asi se manda por pedazos cuando la UART va desocupando el buffer.
  * Formato CSV para guardar desde CoolTerm (Capture to text file) y graficar */
-void dump_Step(void){
+void dump_Step(void){ //Manda unas lineas de la captura por la terminal
 	char line[32]; //Una linea
 	uint8_t n; //Lineas mandadas en esta pasada
 	uint16_t total = (dump_mode == DUMP_RAW) ? FFT_N : (uint16_t) (FFT_N / 2 + 1); //Lineas del dump
 
 	for (n = 0; (n < DUMP_LINES) && (dump_index < total); n++) { //Unas pocas lineas por vuelta: asi la FSM no se queda aqui
 		if (dump_mode == DUMP_RAW) { //muestra, cuentas, mV
-			snprintf(line, sizeof line, "%u,%u,%lu\r\n", dump_index, cap_raw[dump_index],
+			snprintf(line, sizeof line, "%u,%u,%lu\r\n", dump_index, cap_raw[dump_index], //Arma una linea: muestra, cuentas, mV
 			         (unsigned long) ((float) cap_raw[dump_index] * ADC_MV + 0.5f)); //Arma el texto
 		}
 		else { //frecuencia (Hz x 10), mV RMS x 1000 (uV)
-			snprintf(line, sizeof line, "%lu.%lu,%lu\r\n", (unsigned long) ((dump_index * 75U) / 10U),
+			snprintf(line, sizeof line, "%lu.%lu,%lu\r\n", (unsigned long) ((dump_index * 75U) / 10U), //Arma una linea: Hz, uV RMS
 			         (unsigned long) ((dump_index * 75U) % 10U), (unsigned long) (cap_mag[dump_index] * 1000.0f + 0.5f)); //Arma el texto
 		}
 		uart_Print(line); //Una linea por la terminal
@@ -1524,7 +1523,7 @@ void dump_Step(void){
 }
 
 //Vuelve a arrancar el ADC con DMA (despues de un overrun)
-void adc_Restart(void){
+void adc_Restart(void){ //Arranca otra vez el ADC con DMA despues de un error
 	(void)HAL_ADC_Stop_DMA(&hadc1); //Detiene todo [Puntero: &hadc1 = le paso la direccion de hadc1, no una copia]
 	halves_filled = 0; //La ventana se vuelve a llenar desde cero
 	if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *) adc_buf, 2 * ADC_HALF * ADC_CH) != HAL_OK) { //Arranca otra vez [Puntero: (uint32_t *) adc_buf = la direccion del buffer, la HAL la pide con ese tipo | Interrupcion: el DMA avisa con interrupciones]
@@ -1535,10 +1534,10 @@ void adc_Restart(void){
 /* sig_Update: decide si llega senal con la ventana que se acaba de procesar. Solo informa:
  * no cambia la fuerza, la calibracion ni el juego. El texto cambia cuando el estado nuevo se
  * repite SIG_CONFIRM ventanas seguidas (asi no parpadea por una ventana rara) */
-void sig_Update(void){
+void sig_Update(void){ //Decide si llega senal (solo para mostrar)
 	uint8_t cand; //Estado de esta ventana
 
-	if (((uint16_t) (emg_max - emg_min) < SIG_FLAT_PP) || (emg_dc_mv < (float) SIG_DC_MIN_MV) || (emg_dc_mv > (float) SIG_DC_MAX_MV)) {
+	if (((uint16_t) (emg_max - emg_min) < SIG_FLAT_PP) || (emg_dc_mv < (float) SIG_DC_MIN_MV) || (emg_dc_mv > (float) SIG_DC_MAX_MV)) { //Plana o descentrada?
 		cand = 1; //Plana o descentrada: no llega senal (circuito apagado, cable suelto)
 	}
 	else if ((emg_min <= SAT_LOW) || (emg_max >= SAT_HIGH)) { //Toco 0 o 3.3 V
@@ -1567,12 +1566,12 @@ void sig_Update(void){
 
 //Texto del estado de la senal
 const char *sig_Text(void){ //[Puntero: devuelve la direccion de un texto]
-	switch (sig_state) {
-	case 1:
+	switch (sig_state) { //Segun el estado
+	case 1: //Sin senal
 		return "SIN SENAL"; //No llega nada
-	case 2:
+	case 2: //Saturada
 		return "SATURADA"; //Toca el tope del ADC
-	case 3:
+	case 3: //Ruido de la red
 		return "RUIDO RED"; //Mucho 60 Hz
 	default:
 		return "CON SENAL"; //Todo bien
@@ -1634,7 +1633,7 @@ void joy_Update(const uint16_t *src){ //[Puntero: src guarda la direccion de la 
 }
 
 //Una lectura del joystick a -1, 0 o +1 (zona muerta entre 1000 y 3000 cuentas)
-int8_t joy_Axis(uint16_t value, uint8_t invert){
+int8_t joy_Axis(uint16_t value, uint8_t invert){ //Convierte la lectura de un eje en -1, 0 o 1
 	if (invert) { //Eje al reves
 		value = (uint16_t) (4095 - value); //Eje invertido: 0 <-> 4095
 	}
@@ -1654,7 +1653,7 @@ int8_t joy_Axis(uint16_t value, uint8_t invert){
  * Nombre: arriba/abajo cambian la letra, izquierda/derecha cambian de lugar.
  * Modo senal: arriba y abajo cambian el zoom (1, 2, 4).
  * Ranking: izquierda/derecha cambian entre el MAXIMO y el PERSONAL. En los demas modos no hace nada */
-void ui_Move(Joy_t dir){
+void ui_Move(Joy_t dir){ //Hace lo que toca segun la direccion del joystick y la pantalla
 	uint8_t row = (uint8_t) (menu_sel / 2); //Fila del boton (0 a 3)
 	uint8_t col = (uint8_t) (menu_sel % 2); //Columna (0 o 1)
 	uint8_t max_level = (pick_kind == PICK_GAME) ? LEVEL_MAX : 3; //Nivel mas alto de lo que se esta eligiendo
@@ -1742,7 +1741,7 @@ void ui_Move(Joy_t dir){
  * 100 % elegido. Resultado: pasa a escribir el nombre. Nombre: lo guarda en el ranking (o, en
  * el cuadrito X, cancela sin guardar). En cualquier otra: vuelve al menu
  * (si habia una prueba de fuerza corriendo, se cancela) */
-void ui_Press(void){
+void ui_Press(void){ //Hace lo que toca al oprimir el boton segun la pantalla
 	btn_presses++; //Una pulsacion mas (comando joy)
 	if (mode == MODE_MENU) { //Pantalla: menu
 		menu_Select(menu_sel); //Hace lo del boton seleccionado
@@ -1798,7 +1797,7 @@ void ui_Press(void){
 }
 
 //Ejecuta un boton del menu
-void menu_Select(uint8_t item){
+void menu_Select(uint8_t item){ //Abre la pantalla del boton elegido en el menu
 	char msg[48]; //Aviso por la terminal
 
 	switch (item) { //Segun el boton
@@ -1843,7 +1842,7 @@ void menu_Select(uint8_t item){
 }
 
 //Boton del menu que corresponde a cada modo (para volver al menu parado ahi)
-uint8_t menu_ItemOf(Mode_t m){
+uint8_t menu_ItemOf(Mode_t m){ //Cual boton del menu corresponde a una pantalla
 	if (m == MODE_GAME) { //Modo juego
 		return 1; //Boton JUEGO
 	}
@@ -1864,7 +1863,7 @@ uint8_t menu_ItemOf(Mode_t m){
 
 /* test_Start: arranca la prueba de fuerza. Repeticiones y maximos en 0; la pantalla de fuerza
  * muestra "PRUEBA N1" y "REP 0/3" */
-void test_Start(uint8_t level){
+void test_Start(uint8_t level){ //Arranca una prueba de fuerza del nivel elegido
 	char msg[64]; //Aviso por la terminal
 
 	test_level = level; //Nivel de la prueba (1, 2 o 3)
@@ -1882,7 +1881,7 @@ void test_Start(uint8_t level){
 
 /* test_Tick: cada 20 ms durante la prueba. Guarda el maximo y, cuando ya se hicieron las N
  * repeticiones y la persona relajo, termina y muestra el resultado */
-void test_Tick(void){
+void test_Tick(void){ //Lleva la prueba de fuerza: repeticiones y fin
 	float mv; //Fuerza en mV RMS
 
 	if (source == SRC_EMG) { //Senal real: el maximo se mide en mV RMS
@@ -1975,7 +1974,7 @@ int8_t rank_Put(Rank_t *list, uint32_t *count, const Rank_t *r, uint8_t by_pct, 
  * 2. Ranking MAXIMO (por mV): siempre.
  * 3. Ranking PERSONAL (por %): solo si la prueba fue vs PERSONAL.
  * Solo se escribe la flash si algun ranking cambio. Despues se muestra el ranking de la prueba */
-void rank_Insert(void){
+void rank_Insert(void){ //Mete el resultado de la prueba en los rankings
 	Rank_t r; //El puesto nuevo
 	uint8_t a = 0; //Primera letra que no es espacio
 	int8_t b = (int8_t) NAME_LEN - 1; //Ultima letra que no es espacio
@@ -2096,7 +2095,7 @@ uint8_t rank_Edit(const char *line){ //[Puntero: line guarda la direccion de la 
 }
 
 //Los dos rankings por la terminal
-void rank_Print(void){
+void rank_Print(void){ //Manda los dos rankings por la terminal
 	char msg[72]; //Una linea
 	uint8_t k; //Ranking
 	uint8_t i; //Puesto
@@ -2112,7 +2111,7 @@ void rank_Print(void){
 		}
 		for (i = 0; i < cnt; i++) { //Cada puesto ocupado
 			snprintf(msg, sizeof msg, "  %u. %-5s  %4u mV  %3u %%  nivel %u%s\r\n", i + 1, list[i].name, list[i].mv, list[i].pct, list[i].level, //[Puntero: list[i] lee el puesto i]
-			         ((int8_t) i != rank_new[k]) ? "" : (rank_note[k] == 1) ? "  <- nuevo record" : (rank_note[k] == 2) ? "  <- tu record sigue" : "  <- nuevo");
+			         ((int8_t) i != rank_new[k]) ? "" : (rank_note[k] == 1) ? "  <- nuevo record" : (rank_note[k] == 2) ? "  <- tu record sigue" : "  <- nuevo"); //Marca si es el puesto nuevo
 			uart_Print(msg); //Lo manda por la terminal (DMA)
 		}
 	}
@@ -2135,7 +2134,7 @@ uint32_t store_Sum(const uint32_t *w, uint8_t n){ //[Puntero: w guarda la direcc
  * Si lo que hay es una version anterior la recupera igual:
  *   RKN2 (un ranking): el ranking pasa a ser el MAXIMO y el PERSONAL arranca vacio.
  *   RKN1 (sin record): ademas el record arranca con el maximo que estaba guardado */
-void store_Load(void){
+void store_Load(void){ //Lee de la flash la calibracion y los rankings
 	const Store_t *flash = (const Store_t *) STORE_ADDR; //La flash se lee como memoria normal [Puntero: flash apunta a la direccion 0x08060000]
 	const uint32_t *w = (const uint32_t *) STORE_ADDR; //La misma flash como palabras [Puntero: w apunta a la direccion 0x08060000]
 	uint8_t words = (uint8_t) (sizeof(Store_t) / 4); //38
@@ -2177,7 +2176,7 @@ void store_Load(void){
  *   3. Escribir: CR.PG = 1 y se escribe cada palabra en su direccion; esperar BSY = 0 en cada una.
  *   4. Bloquear: CR.LOCK = 1.
  *   5. Vaciar la cache de datos (ACR.DCRST) para que una lectura no traiga lo viejo */
-void store_Save(void){
+void store_Save(void){ //Guarda en la flash la calibracion y los rankings
 	const uint32_t *src = (const uint32_t *) &store; //Palabras a escribir [Puntero: src apunta a la primera palabra de store]
 	volatile uint32_t *dst = (volatile uint32_t *) STORE_ADDR; //Donde van [Puntero: dst apunta a la direccion 0x08060000 de la flash]
 	uint8_t i; //Palabra
@@ -2225,7 +2224,7 @@ void store_Save(void){
 
 /* cal_Start: abre la pantalla de calibracion. Primero PREPARADO (1 s) y LISTO (1 s) sin medir;
  * cal_Tick arranca la medicion de 3 s cuando empieza la cuenta 1, 2, 3 */
-void cal_Start(Cal_t which){
+void cal_Start(Cal_t which){ //Arranca una calibracion (reposo, personal o record)
 	cal_mode = which; //Calibracion en curso (todavia sin medir)
 	cal_kind = which; //Para la pantalla
 	cal_phase = CPH_READY; //PREPARADO
@@ -2233,13 +2232,13 @@ void cal_Start(Cal_t which){
 	mode = MODE_CAL; //Pantalla: calibracion
 	frame_flag = 1; //Que la pantalla se redibuje ya
 	uart_Print((which == CAL_REST) ? "cal rest: preparado... quede relajada\r\n" : //Mensaje por la terminal segun el caso
-	           (which == CAL_MAX) ? "cal max (personal): preparado... apriete lo mas fuerte que pueda\r\n" :
+	           (which == CAL_MAX) ? "cal max (personal): preparado... apriete lo mas fuerte que pueda\r\n" : //Texto segun la calibracion
 	           "cal record: preparado... a ver si supera el maximo\r\n"); //Mensaje por la terminal segun el caso
 }
 
 /* cal_Apply: el 100 % de la fuerza es el record o el personal, segun cal_ref.
  * Si se pidio el record pero todavia no hay (o es menor que el reposo), se usa el personal */
-void cal_Apply(void){
+void cal_Apply(void){ //Pone en cal_max_mv el 100 % que se esta usando
 	if ((cal_ref == REF_REC) && (cal_rec_mv > cal_rest_mv)) { //Se pidio el record y ya hay uno valido
 		cal_max_mv = cal_rec_mv; //El 100 % es el record
 	}
@@ -2251,7 +2250,7 @@ void cal_Apply(void){
 /* cal_Tick: cada 20 ms mientras se ve la pantalla de calibracion.
  * PREPARADO -> LISTO -> medicion (aqui se ponen en 0 las sumas y arrancan los 3 s; la termina
  * cal_Update en emg_Process) -> LISTO! -> menu */
-void cal_Tick(void){
+void cal_Tick(void){ //Lleva los tiempos de la pantalla de calibracion
 	uint32_t now = HAL_GetTick(); //ms
 
 	if ((int32_t) (now - cal_phase_end) < 0) { //El paso actual todavia no termina
@@ -2305,7 +2304,7 @@ void scope_Push(const uint16_t *src){ //[Puntero: src guarda la direccion de la 
 
 /* reps_Update: una repeticion = subir de REP_ON y luego bajar de REP_OFF.
  * Si se usara una sola raya, el ruido alrededor de ella contaria muchas repeticiones */
-void reps_Update(void){
+void reps_Update(void){ //Cuenta repeticiones con histeresis
 	if ((rep_up == 0) && (force_pct >= REP_ON)) { //Empezo a contraer
 		rep_up = 1; //Repeticion en curso
 	}
@@ -2317,7 +2316,7 @@ void reps_Update(void){
 
 /* game_Start: sesion nueva. Borra los tramos, empieza con un tramo de relajar (para que la
  * persona se acomode) y llena la pantalla con los tramos que se ven */
-void game_Start(void){
+void game_Start(void){ //Deja listo un juego nuevo
 	uint8_t i; //Contador
 
 	seg_count = 0; //Sin tramos
@@ -2342,7 +2341,7 @@ void game_Start(void){
 
 /* game_AddSegment: agrega el siguiente tramo al final. Se alternan relajar y contraer.
  * La zona de contraer se elige al azar dentro de los limites del nivel */
-void game_AddSegment(void){
+void game_AddSegment(void){ //Agrega el siguiente tramo (contraer o relajar) al final
 	Segment_t *s; //Tramo nuevo [Puntero: s guarda la direccion del tramo que se esta llenando]
 	uint8_t width; //Ancho de la zona
 	uint8_t center; //Centro de la zona
@@ -2402,9 +2401,9 @@ float game_HiOk(const Segment_t *s){ //[Puntero: s es la direccion del tramo]
 	float hi_ok = ((float) s->hi * (float) (200U - GAME_TOL_PCT)) / 100.0f; //125 % del techo [Puntero: s->hi]
 
 	if (hi_ok > 100.0f) { //No pasa de 100 %
-		hi_ok = 100.0f;
+		hi_ok = 100.0f; //Tope de 100 %
 	}
-	return hi_ok;
+	return hi_ok; //Devuelve el techo con tolerancia
 }
 
 /* game_InZone: 1 si la fuerza esta entre el piso y el techo con tolerancia */
@@ -2419,7 +2418,7 @@ uint8_t game_InZone(const Segment_t *s){ //[Puntero: s es la direccion del tramo
  * 3) Revisa los tramos que la bolita ya paso: los de contraer se califican (estrella si
  *    estuvo >= 60 % del tiempo dentro), y con 3 seguidas sube de nivel.
  * 4) Genera tramos nuevos para que la pantalla siempre este llena */
-void game_Tick(void){
+void game_Tick(void){ //Un paso del juego (cada 20 ms)
 	Segment_t *s; //Tramo debajo de la bolita [Puntero: s guarda la direccion de un tramo]
 	uint8_t i; //Contador
 
@@ -2474,7 +2473,7 @@ void game_Tick(void){
 }
 
 //Convierte % de fuerza a fila de la pantalla en el juego: 0 % abajo (fila 62), 100 % arriba (fila 11)
-int16_t pct_ToY(float pct){
+int16_t pct_ToY(float pct){ //Convierte un % en la fila de la pantalla del juego
 	if (pct < 0.0f) { //Limites
 		pct = 0.0f; //Limite de abajo
 	}
@@ -2485,10 +2484,10 @@ int16_t pct_ToY(float pct){
 }
 
 /* leds_Update: lo que se hace justo despues del tick (STATE_LEDS).
- * Modo fuerza: barra de 4 LEDs con los colores de Taller IV (cada uno se prende desde su %).
+ * Modo fuerza: barra de 4 LEDs, verde, azul, naranja y rojo (cada uno se prende desde su %).
  * Modo juego: los LEDs prendidos toman el color del estado: verde dentro de la zona,
- * azul si falta fuerza, rojo si se paso */
-void leds_Update(void){
+ * azul si falta fuerza, rojo si se paso (con la misma tolerancia que califica) */
+void leds_Update(void){ //Calcula los colores de la tira y los manda
 	uint8_t i; //Contador de LEDs
 	uint8_t r = 0, g = 0, b = 0; //Color del estado en el juego
 	Segment_t *s; //Tramo debajo de la bolita [Puntero: s guarda la direccion de un tramo]
@@ -2505,10 +2504,10 @@ void leds_Update(void){
 		else if (!game_over) { //Juego en curso
 			s = game_SegmentAt(game_scroll); //[Puntero: s recibe la direccion del tramo]
 			if (s != NULL) { //Hay un tramo debajo de la bolita
-				if (force_pct < s->lo) { //Falta fuerza [Puntero: s->lo]
+				if (force_pct < game_LoOk(s)) { //Falta fuerza (piso con tolerancia) [Puntero: s]
 					b = 255; //Azul
 				}
-				else if (force_pct > s->hi) { //Se paso [Puntero: s->hi]
+				else if (force_pct > game_HiOk(s)) { //Se paso (techo con tolerancia) [Puntero: s]
 					r = 255; //Rojo
 				}
 				else { //Dentro de la zona
@@ -2525,12 +2524,12 @@ void leds_Update(void){
 	(void)ws2812_Show(); //Manda los colores por SPI con DMA; si el envio anterior no termino, sale en el siguiente tick
 }
 
-void led_Toggle(void){
+void led_Toggle(void){ //Prende o apaga el LED de PH1
 	HAL_GPIO_TogglePin(GPIOH, GPIO_PIN_1); //Igual a GPIOH->ODR ^= (1 << 1)
 }
 
 //Elige que pantalla dibujar segun el modo
-void oled_Draw(void){
+void oled_Draw(void){ //Dibuja la pantalla que toca segun mode
 	oled_Clear(); //Empieza de negro
 	if (mode == MODE_FORCE) { //Pantalla: fuerza
 		draw_Force(); //Barra de fuerza con la flechita
@@ -2578,7 +2577,7 @@ void oled_Draw(void){
  *   AZUL filas 41-42             |            rayita en el maximo de la sesion
  *   AZUL filas 44-53  [#][#][#][#][#][#][ ][ ]...   20 cuadritos de 5 %
  *   AZUL filas 55-60             ^            flechita en la fuerza de ahora */
-void draw_Force(void){
+void draw_Force(void){ //Pantalla de fuerza
 	char txt[24]; //Textos
 	uint8_t i; //Contador de cuadritos
 	uint8_t filled; //Cuadritos llenos
@@ -2620,7 +2619,7 @@ void draw_Force(void){
 }
 
 //Columna de la barra para un %: 0 % en la primera columna, 100 % en la ultima
-int16_t bar_X(float pct){
+int16_t bar_X(float pct){ //Convierte un % en la columna de la barra
 	return (int16_t) (BAR_X + (int16_t) ((pct * (float) (BAR_W - 1)) / 100.0f + 0.5f)); //+0.5 redondea
 }
 
@@ -2629,7 +2628,7 @@ int16_t bar_X(float pct){
  *   AMARILLO fila 8           MANTEN             (instruccion)
  *   AZUL filas 18-62  la zona avanza de derecha a izquierda; la bolita esta en la columna 24
  *                     y deja una estela hacia la izquierda */
-void draw_Game(void){
+void draw_Game(void){ //Pantalla del juego
 	char txt[16]; //Textos
 	int16_t c; //Columna de la pantalla
 	int16_t y_lo; //Fila del piso de la zona
@@ -2711,7 +2710,7 @@ void draw_Game(void){
  *   AZUL filas 20-40       7/10      (letras x3)
  *   AZUL fila 44         aciertos
  *   AZUL fila 56     game start: otra */
-void draw_GameOver(void){
+void draw_GameOver(void){ //Pantalla del resumen del juego
 	char txt[32]; //Textos
 
 	draw_Centered(0, "SESION TERMINADA", 1); //Centrado en la fila 0 (amarillo)
@@ -2728,7 +2727,7 @@ void draw_GameOver(void){
  *   AMARILLO fila 8   mueve y oprime
  *   AZUL filas 17-63  8 botones en 2 columnas x 4 filas, de 61 x 11 pixeles.
  *                     El seleccionado va relleno con las letras apagadas */
-void draw_Menu(void){
+void draw_Menu(void){ //Pantalla del menu (2 x 4 botones)
 	uint8_t i; //Boton
 	int16_t bx, by; //Esquina del boton
 	int16_t tw; //Ancho del texto
@@ -2754,7 +2753,7 @@ void draw_Menu(void){
 	}
 }
 
-/* Pantalla de la tira (bicolor), como la del examen:
+/* Pantalla de la tira (bicolor):
  *   AMARILLO fila 0   TIRA LED                  ON  (u OFF)
  *   AMARILLO fila 8   fuerza 72%          luz 30%
  *   AZUL filas 18-37  [##] [##] [  ] [  ]   4 cuadros: lleno = encendido, vacio = apagado
@@ -2763,7 +2762,7 @@ void draw_Menu(void){
  *   AZUL fila 57      arr/ab luz  <> on/off
  * Lo que se ve es lo que se le mando a la tira: si la tira no prende igual, el problema esta
  * en el cable, el diodo o la alimentacion de 5 V, no en el programa */
-void draw_Leds(void){
+void draw_Leds(void){ //Pantalla de la tira LED
 	const char color_names[8] = {'-', 'A', 'V', 'C', 'R', 'M', 'N', 'B'}; //Indice = 4*R + 2*G + B: azul, verde, cian, rojo, magenta, naranja/amarillo, blanco
 	char txt[24]; //Textos
 	uint8_t i; //LED
@@ -2803,7 +2802,7 @@ void draw_Leds(void){
  *   AZUL              PREPARADO -> LISTO -> RELAJA o APRIETA! con 1, 2, 3 grande -> resultado:
  *                     reposo y personal: LISTO! y el valor.
  *                     record: NUEVO! y el record nuevo, o el % del record al que llego */
-void draw_Cal(void){
+void draw_Cal(void){ //Pantalla de calibracion
 	char txt[24]; //Textos
 	int32_t ms; //ms que lleva midiendo
 	uint8_t count; //1, 2 o 3
@@ -2874,7 +2873,7 @@ void draw_Cal(void){
 /* Elegir nivel (bicolor):
  *   AMARILLO  JUEGO o PRUEBA DE FUERZA / arriba-abajo y oprime
  *   AZUL      el nivel en grande con flechas, y lo que significa */
-void draw_Level(void){
+void draw_Level(void){ //Pantalla para elegir el nivel
 	char txt[24]; //Textos
 
 	if (pick_kind == PICK_CAL) { //CAL 100% tiene su propia pantalla
@@ -2914,7 +2913,7 @@ void draw_Level(void){
 /* Elegir el 100 % (bicolor):
  *   AMARILLO  CALIBRAR 100% / cual se esta usando
  *   AZUL      dos botones (RECORD y PERSONAL) con su valor debajo, y que significa el elegido */
-void draw_CalPick(void){
+void draw_CalPick(void){ //Pantalla para elegir PERSONAL o RECORD
 	char txt[24]; //Textos
 	uint8_t k; //Boton (0 = RECORD, 1 = PERSONAL)
 	int16_t bx; //Esquina del boton
@@ -2950,7 +2949,7 @@ void draw_CalPick(void){
 /* Resultado de la prueba (bicolor):
  *   AMARILLO  PRUEBA TERMINADA / oprime y pon tu nombre
  *   AZUL      TU MAXIMO, el % en grande y los mV RMS */
-void draw_Result(void){
+void draw_Result(void){ //Pantalla del resultado de la prueba
 	char txt[24]; //Textos
 
 	draw_Centered(0, "PRUEBA TERMINADA", 1); //Centrado en la fila 0 (amarillo)
@@ -2967,7 +2966,7 @@ void draw_Result(void){
  *   AZUL      las 5 letras en grande; un lugar sin letra se ve como "_". A la derecha un
  *             cuadrito con X (cancelar). Lo que se esta cambiando tiene una flechita encima;
  *             el cuadrito X se rellena cuando esta seleccionado. Abajo: que hace el boton */
-void draw_Name(void){
+void draw_Name(void){ //Pantalla para escribir el nombre
 	int16_t x0 = 9; //Donde empieza la primera letra (x3: 18 pixeles cada una -> filas 9 a 95)
 	int16_t bx = 101; //Cuadrito X: columnas 101 a 119
 	int16_t xc = (int16_t) ((name_pos < NAME_LEN) ? (x0 + name_pos * 18 + 7) : (bx + 9)); //Centro de lo que esta seleccionado
@@ -2998,7 +2997,7 @@ void draw_Name(void){
  *   AMARILLO  < RANKING MAXIMO > o < RANKING PERSONAL > / aviso o que se compara
  *   AZUL      5 filas. MAXIMO: "1 VALEN   312mV  N1". PERSONAL: "1 VALEN 112%  264mV".
  *             El que acaba de entrar va resaltado (relleno) */
-void draw_Rank(void){
+void draw_Rank(void){ //Pantalla del ranking
 	char txt[24]; //Una fila
 	uint8_t i; //Puesto
 	int16_t y; //Fila de la pantalla
@@ -3008,7 +3007,7 @@ void draw_Rank(void){
 	uint8_t nt = rank_note[rank_view]; //Aviso
 
 	draw_Centered(0, (rank_view == BOARD_PERS) ? "< RANKING PERSONAL >" : "< RANKING MAXIMO >", 1); //Centrado en la fila 0 (amarillo)
-	draw_Centered(8, (nw == -2) ? "no entraste al top 5" : (nt == 1) ? "nuevo record!" : (nt == 2) ? "tu record sigue" :
+	draw_Centered(8, (nw == -2) ? "no entraste al top 5" : (nt == 1) ? "nuevo record!" : (nt == 2) ? "tu record sigue" : //Mensaje segun como le fue
 	              (rank_view == BOARD_PERS) ? "% de su propio 100%" : "mas fuerza (mV RMS)", 1); //Centrado en la fila 8 (amarillo)
 	if (cnt == 0) { //Ranking vacio
 		draw_Centered(34, "(vacio)", 1); //Centrado en la fila 34 (azul)
@@ -3038,7 +3037,7 @@ void draw_Rank(void){
  *   AZUL filas 18-63  la senal: cada columna es una raya del minimo al maximo de 16 muestras.
  *                     La columna mas nueva queda a la derecha. Linea punteada en la mitad
  *                     (1.65 V con zoom 1; el nivel DC con zoom 2 o 4) */
-void draw_Signal(void){
+void draw_Signal(void){ //Pantalla de la senal (osciloscopio)
 	char txt[24]; //Textos
 	uint8_t c; //Columna de la pantalla
 	uint8_t idx; //Posicion en el buffer circular
@@ -3063,7 +3062,7 @@ void draw_Signal(void){
 	oled_DrawString(110, 0, source_Tag(), 1); //Texto en la fila 0 (amarillo)
 	snprintf(txt, sizeof txt, "RMS %lumV", (unsigned long) (emg_rms_mv + 0.5f)); //Arma el texto
 	oled_DrawString(0, 8, txt, 1); //Texto en la fila 8 (amarillo)
-	snprintf(txt, sizeof txt, "DC %lu.%02luV", (unsigned long) (((uint32_t) (emg_dc_mv + 5.0f) / 10U) / 100U),
+	snprintf(txt, sizeof txt, "DC %lu.%02luV", (unsigned long) (((uint32_t) (emg_dc_mv + 5.0f) / 10U) / 100U), //Arma el texto del nivel DC
 	         (unsigned long) (((uint32_t) (emg_dc_mv + 5.0f) / 10U) % 100U)); //mV a centesimas de voltio: 1703 -> 170 -> "1.70"
 	oled_DrawString((int16_t) (OLED_WIDTH - (strlen(txt) * 6)), 8, txt, 1); //Arma el texto
 
@@ -3138,7 +3137,7 @@ uint8_t spec_FindPeaks(uint8_t *out){ //[Puntero: out guarda la direccion del pr
  *                     es interferencia de la red electrica, no musculo.
  *   AZUL filas 26-63  64 barras de 2 pixeles (7.5 Hz cada una), escala de 40 dB.
  *                     Punteadas verticales: limites de la banda de la fuerza */
-void draw_Spectrum(void){
+void draw_Spectrum(void){ //Pantalla del espectro (FFT)
 	char txt[24]; //Textos
 	uint8_t i; //Bin
 	int16_t x; //Columna de la barra
@@ -3198,7 +3197,7 @@ void draw_Spectrum(void){
 }
 
 //Flechita hacia arriba: triangulo de 4 filas (1, 3, 5, 7 pixeles) y un palito de 2
-void draw_ArrowUp(int16_t x, int16_t y){
+void draw_ArrowUp(int16_t x, int16_t y){ //Dibuja una flechita hacia arriba
 	int16_t k; //Fila del triangulo
 
 	for (k = 0; k < 4; k++) { //4 filas del triangulo
@@ -3217,7 +3216,7 @@ void draw_Centered(int16_t y, const char *text, uint8_t scale){ //[Puntero: text
  * SCL se ponen en 0 mientras tanto: si quedaran en 1, la pantalla se alimentaria por ellas (por
  * los diodos de proteccion de sus entradas) y no se reiniciaria de verdad. En el siguiente
  * intento (0.5 s) display_Recover la vuelve a prender y init_I2C1 deja los pines como I2C */
-void oled_PowerOff(void){
+void oled_PowerOff(void){ //Apaga la pantalla (PC0) y suelta el bus
 	GPIO_InitTypeDef gpio = {0}; //Ficha de los pines
 
 	(void)HAL_I2C_DeInit(&hi2c1); //El I2C suelta los pines [Puntero: &hi2c1 = le paso la direccion de hi2c1, no una copia]
@@ -3237,7 +3236,7 @@ void oled_PowerOff(void){
  *   AF (no contesto): la pantalla no recibio su direccion (cable suelto, sin VCC o trabada).
  *   BERR / ARLO: el I2C vio un START/STOP o un nivel que no mando: ruido en SDA o SCL.
  *   TIMEOUT: una linea se quedo en 0 (alguien la sostiene). */
-void oled_CountError(void){
+void oled_CountError(void){ //Cuenta el error del I2C segun su tipo
 	uint32_t e = HAL_I2C_GetError(&hi2c1); //[Puntero: &hi2c1 = le paso la direccion de hi2c1, no una copia]
 
 	if (e & HAL_I2C_ERROR_AF) { //NACK: la pantalla no contesto
@@ -3257,7 +3256,7 @@ void oled_CountError(void){
  * 3. oled_Init: secuencia de arranque completa y pantalla en negro (memoria de la pantalla limpia).
  * Si sale bien se sigue dibujando; si no, la pantalla esta desconectada: se borra lo dibujado,
  * se avisa una sola vez y se reintenta en 0.5 s (get_next_event) */
-void display_Recover(void){
+void display_Recover(void){ //Intenta revivir la pantalla
 	oled_retry_tick = HAL_GetTick(); //Momento de este intento
 	if (oled_pwr_off) { //Estaba apagada para reiniciarla: se le devuelve la corriente
 		HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_RESET); //PC0 = 0: prendida
@@ -3333,7 +3332,7 @@ void uart_Print(const char *text){ //[Puntero: text es un puntero a texto: guard
 
 /* Si el DMA de TX esta libre y hay texto esperando, lo copia a tx_dma_buf y arranca el DMA.
  * Asi la FSM puede seguir agregando texto a tx_fill mientras el DMA envia */
-void uart_Flush(void){
+void uart_Flush(void){ //Pasa al DMA lo que hay por enviar
 	if ((tx_busy == 0) && (tx_fill_len > 0)) { //DMA libre y hay algo por enviar [Interrupcion: bandera que cambia una interrupcion: tx_busy]
 		memcpy(tx_dma_buf, tx_fill, tx_fill_len); //Pasa el texto al buffer del DMA
 		tx_busy = 1; //Primero esto: el callback puede llegar muy rapido [Interrupcion: bandera que cambia una interrupcion: tx_busy]
@@ -3347,7 +3346,7 @@ void uart_Flush(void){
 }
 
 //Arranca la recepcion por DMA en el bloque rx_dma_index: termina con la linea IDLE o al llenarse
-void rx_Start(void){
+void rx_Start(void){ //Pone al DMA a recibir en el bloque libre
 	if (HAL_UARTEx_ReceiveToIdle_DMA(&huart2, rx_block[rx_dma_index], RX_BLOCK_SIZE) == HAL_OK) { //El DMA guarda lo que llegue en ese bloque [Puntero: &huart2 = le paso la direccion de huart2, no una copia | Interrupcion: al terminar el DMA avisa con una interrupcion; bandera que cambia una interrupcion: rx_dma_index]
 		__HAL_DMA_DISABLE_IT(&hdma_usart2_rx, DMA_IT_HT); //Sin interrupcion de medio buffer (no se usa) [Puntero: &hdma_usart2_rx = le paso la direccion de hdma_usart2_rx, no una copia | Interrupcion: apaga una interrupcion del DMA]
 	}
@@ -3356,7 +3355,7 @@ void rx_Start(void){
 /* rx_Process: lo que hace STATE_RX cuando llego texto.
  * Pasa cada letra del bloque por rx_AddByte (eco, borrar, Enter), devuelve el bloque al DMA
  * y, si la recepcion estaba en pausa (los dos bloques ocupados), la vuelve a arrancar */
-void rx_Process(void){
+void rx_Process(void){ //Procesa un bloque recibido
 	uint16_t i; //Contador de letras
 	uint8_t restart = 0; //1 si hay que volver a arrancar la recepcion
 
@@ -3380,7 +3379,7 @@ void rx_Process(void){
 }
 
 //Un byte de la terminal: eco, Backspace, y con Enter se ejecuta el comando
-void rx_AddByte(uint8_t c){
+void rx_AddByte(uint8_t c){ //Agrega una letra a la linea; con Enter la ejecuta
 	if ((c == '\n') && (rx_prev == '\r')) { //El \n de un \r\n: el Enter ya se atendio
 		rx_prev = c; //Se recuerda para detectar \r\n
 		return;
@@ -3423,7 +3422,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 	n = sscanf(line, "%11s %15s", word, arg); //Comando y un argumento, separados por espacios
 
 	if (strcmp(word, "help") == 0) { //Ayuda: lista de comandos
-		uart_Print("Commands:\r\n"
+		uart_Print("Commands:\r\n" //Manda la lista de comandos (es un solo texto largo)
 		           " General\r\n"
 		           "  info                 estado de la pantalla, la tira y la fuerza\r\n"
 		           "  mode menu            OLED con el menu de botones (joystick)\r\n"
@@ -3458,7 +3457,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           "  rank name max|personal N NOMBRE   cambia el nombre del puesto N\r\n"
 		           "  rank del max|personal N           borra el puesto N\r\n"
 		           " Juego\r\n"
-		           "  game start           sesion nueva (10 contracciones)\r\n"
+		           "  game start           sesion nueva (5 contracciones)\r\n"
 		           "  game level 1..5      nivel con el que empieza la sesion\r\n"
 		           " Joystick\r\n"
 		           "  joy                  lecturas de VRX y VRY, direccion y pulsaciones\r\n"
@@ -3468,20 +3467,20 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           "  bright 0..100        brillo de la tira en %\r\n"
 		           " Pantalla\r\n"
 		           "  oled                 cuadros, errores y recuperaciones\r\n"
-		           "  oled reset           apaga la pantalla 0.5 s (PNP en PC0) y la vuelve a arrancar\r\n");
+		           "  oled reset           apaga la pantalla 0.5 s (PNP en PC0) y la vuelve a arrancar\r\n"); //Fin de la lista
 	}
 	else if (strcmp(word, "info") == 0) { //Estado de todo, una linea por cada cosa
-		snprintf(msg, sizeof msg, "SYSCLK: %lu MHz   APB1: %lu MHz   APB2: %lu MHz\r\n",
-		         (unsigned long) (HAL_RCC_GetSysClockFreq() / 1000000), (unsigned long) (HAL_RCC_GetPCLK1Freq() / 1000000),
+		snprintf(msg, sizeof msg, "SYSCLK: %lu MHz   APB1: %lu MHz   APB2: %lu MHz\r\n", //Arma el texto de los relojes
+		         (unsigned long) (HAL_RCC_GetSysClockFreq() / 1000000), (unsigned long) (HAL_RCC_GetPCLK1Freq() / 1000000), //Frecuencias en MHz
 		         (unsigned long) (HAL_RCC_GetPCLK2Freq() / 1000000)); //La HAL calcula las frecuencias reales de los registros
 		uart_Print(msg); //Arma el texto
 		snprintf(msg, sizeof msg, "OLED (0x3C, I2C1 PB6 PB7): %s\r\n", oled_fault ? "NO responde (reintenta cada 0.5 s)" : "conectada"); //Arma el texto
 		uart_Print(msg); //Lo manda por la terminal (DMA)
-		snprintf(msg, sizeof msg, "Tira: %s, brillo %d %%   Modo: %s   Fuente: %s\r\n", led_enabled ? "on" : "off", bright_pct,
-		         (mode == MODE_FORCE) ? "force" : (mode == MODE_GAME) ? "game" : (mode == MODE_SIGNAL) ? "signal" : (mode == MODE_FFT) ? "fft" : (mode == MODE_LEDS) ? "led" : "menu u otra",
+		snprintf(msg, sizeof msg, "Tira: %s, brillo %d %%   Modo: %s   Fuente: %s\r\n", led_enabled ? "on" : "off", bright_pct, //Arma el texto de la tira y el modo
+		         (mode == MODE_FORCE) ? "force" : (mode == MODE_GAME) ? "game" : (mode == MODE_SIGNAL) ? "signal" : (mode == MODE_FFT) ? "fft" : (mode == MODE_LEDS) ? "led" : "menu u otra", //Nombre del modo
 		         source_names[source]); //Arma el texto
 		uart_Print(msg); //Lo manda por la terminal (DMA)
-		snprintf(msg, sizeof msg, "Fuerza: %u %%   Maximo: %u %%   Repeticiones: %u\r\n", (unsigned) (force_pct + 0.5f),
+		snprintf(msg, sizeof msg, "Fuerza: %u %%   Maximo: %u %%   Repeticiones: %u\r\n", (unsigned) (force_pct + 0.5f), //Arma el texto de la fuerza
 		         (unsigned) (peak_pct + 0.5f), reps); //Arma el texto
 		uart_Print(msg); //Lo manda por la terminal (DMA)
 		snprintf(msg, sizeof msg, "ADC1 (PA0): fs 3840 Hz, FFT 512 puntos (7.5 Hz por bin), ventanas %lu\r\n", (unsigned long) emg_windows); //Arma el texto
@@ -3489,15 +3488,15 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 	}
 	else if (strcmp(word, "emg") == 0) { //Todo lo del EMG
 		if (n == 1) { //Solo "emg": estado actual
-			snprintf(msg, sizeof msg, "emg: RMS banda %lu mV   fuerza %u %%   MF %lu Hz   DC %lu mV   min %u max %u%s\r\n",
-			         (unsigned long) (emg_rms_mv + 0.5f), (unsigned) (emg_pct + 0.5f), (unsigned long) (emg_mf_hz + 0.5f),
+			snprintf(msg, sizeof msg, "emg: RMS banda %lu mV   fuerza %u %%   MF %lu Hz   DC %lu mV   min %u max %u%s\r\n", //Arma el texto del EMG
+			         (unsigned long) (emg_rms_mv + 0.5f), (unsigned) (emg_pct + 0.5f), (unsigned long) (emg_mf_hz + 0.5f), //Valores del texto
 			         (unsigned long) (emg_dc_mv + 0.5f), emg_min, emg_max, ((int32_t) (sat_until - HAL_GetTick()) > 0) ? "   SATURA" : ""); //Arma el texto
 			uart_Print(msg); //Lo manda por la terminal (DMA)
-			snprintf(msg, sizeof msg, "     estado: %s   red %lu mV (%lux el fondo)   pico a pico %u cuentas\r\n", sig_Text(),
+			snprintf(msg, sizeof msg, "     estado: %s   red %lu mV (%lux el fondo)   pico a pico %u cuentas\r\n", sig_Text(), //Arma el texto del estado de la senal
 			         (unsigned long) (mains_mv + 0.5f), (unsigned long) (mains_ratio + 0.5f), (unsigned) (emg_max - emg_min)); //Arma el texto
 			uart_Print(msg); //Lo manda por la terminal (DMA)
-			snprintf(msg, sizeof msg, "     banda %lu-%lu Hz, notch %s, errores ADC %lu, mitades perdidas %lu\r\n",
-			         (unsigned long) (band_lo_bin * BIN_HZ + 0.5f), (unsigned long) (band_hi_bin * BIN_HZ + 0.5f), notch_on ? "on" : "off",
+			snprintf(msg, sizeof msg, "     banda %lu-%lu Hz, notch %s, errores ADC %lu, mitades perdidas %lu\r\n", //Arma el texto de la banda y los errores
+			         (unsigned long) (band_lo_bin * BIN_HZ + 0.5f), (unsigned long) (band_hi_bin * BIN_HZ + 0.5f), notch_on ? "on" : "off", //Valores del texto
 			         (unsigned long) adc_errors, (unsigned long) adc_missed); //Arma el texto
 			uart_Print(msg); //Lo manda por la terminal (DMA)
 		}
@@ -3535,7 +3534,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			uint8_t k; //Pico
 			uart_Print("fft picos (Hz, dB):\r\n"); //Mensaje por la terminal
 			for (k = 0; k < np; k++) { //Cada pico
-				snprintf(msg, sizeof msg, "  %u. %3u Hz  %5.1f dB%s\r\n", k + 1, (unsigned) ((float) pk[k] * BIN_HZ + 0.5f), (double) spec_db[pk[k]],
+				snprintf(msg, sizeof msg, "  %u. %3u Hz  %5.1f dB%s\r\n", k + 1, (unsigned) ((float) pk[k] * BIN_HZ + 0.5f), (double) spec_db[pk[k]], //Arma la linea de un pico
 				         (((pk[k] % 8U) == 0U) || ((pk[k] % 8U) == 1U) || ((pk[k] % 8U) == 7U)) ? "  <- red electrica (60 Hz)" : ""); //Arma el texto
 				uart_Print(msg); //Lo manda por la terminal (DMA)
 			}
@@ -3548,7 +3547,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		char arg2[12] = ""; //Segunda palabra (cal usar record, cal record reset)
 		sscanf(line, "%*s %*s %11s", arg2); //Segunda palabra (si hay)
 		if (n == 1) { //Solo "cal": valores actuales
-			snprintf(msg, sizeof msg, "cal: reposo %lu mV, personal %lu mV, record %lu mV (0 = no hay)\r\n", (unsigned long) (cal_rest_mv + 0.5f),
+			snprintf(msg, sizeof msg, "cal: reposo %lu mV, personal %lu mV, record %lu mV (0 = no hay)\r\n", (unsigned long) (cal_rest_mv + 0.5f), //Arma el texto de la calibracion
 			         (unsigned long) (cal_pers_mv + 0.5f), (unsigned long) (cal_rec_mv + 0.5f)); //Arma el texto
 			uart_Print(msg); //Lo manda por la terminal (DMA)
 			snprintf(msg, sizeof msg, "     100 %% = %s (%lu mV RMS)\r\n", (cal_ref == REF_REC) ? "record" : "personal", (unsigned long) (cal_max_mv + 0.5f)); //Arma el texto
@@ -3616,7 +3615,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			if (band_lo_bin < 1) { //No usar el bin 0 (DC)
 				band_lo_bin = 1; //El bin 0 es el DC
 			}
-			snprintf(msg, sizeof msg, "band: %lu-%lu Hz (bins %u a %u)\r\n", (unsigned long) (band_lo_bin * BIN_HZ + 0.5f),
+			snprintf(msg, sizeof msg, "band: %lu-%lu Hz (bins %u a %u)\r\n", (unsigned long) (band_lo_bin * BIN_HZ + 0.5f), //Arma el texto de la banda
 			         (unsigned long) (band_hi_bin * BIN_HZ + 0.5f), band_lo_bin, band_hi_bin); //Arma el texto
 			uart_Print(msg); //Lo manda por la terminal (DMA)
 		}
@@ -3637,9 +3636,9 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		else if (n == 2) { //Palabra que no existe
 			uart_Print("uso: joy | joy swap | joy invx | joy invy\r\n"); //Mensaje por la terminal
 		}
-		snprintf(msg, sizeof msg, "joy: VRX %u (%lu mV)  VRY %u (%lu mV)  dir %s  swap %u invx %u invy %u  pulsaciones %lu\r\n",
-		         joy_x, (unsigned long) (joy_x * ADC_MV + 0.5f), joy_y, (unsigned long) (joy_y * ADC_MV + 0.5f),
-		         (joy_last == JOY_UP) ? "arriba" : (joy_last == JOY_DOWN) ? "abajo" : (joy_last == JOY_LEFT) ? "izq" : (joy_last == JOY_RIGHT) ? "der" : "centro",
+		snprintf(msg, sizeof msg, "joy: VRX %u (%lu mV)  VRY %u (%lu mV)  dir %s  swap %u invx %u invy %u  pulsaciones %lu\r\n", //Arma el texto del joystick
+		         joy_x, (unsigned long) (joy_x * ADC_MV + 0.5f), joy_y, (unsigned long) (joy_y * ADC_MV + 0.5f), //Lecturas en cuentas y en mV
+		         (joy_last == JOY_UP) ? "arriba" : (joy_last == JOY_DOWN) ? "abajo" : (joy_last == JOY_LEFT) ? "izq" : (joy_last == JOY_RIGHT) ? "der" : "centro", //Direccion como palabra
 		         joy_swap, joy_inv_x, joy_inv_y, (unsigned long) btn_presses); //Arma el texto
 		uart_Print(msg); //Lo manda por la terminal (DMA)
 	}
@@ -3731,7 +3730,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			uart_Print("uso: mode menu|force|game|signal|fft|led\r\n"); //Mensaje por la terminal
 		}
 	}
-	else if (strcmp(word, "demo") == 0) { //DEMO: simulacion sin electrodos (ya no esta en el menu)
+	else if (strcmp(word, "demo") == 0) { //DEMO: simulacion sin electrodos (solo por la terminal)
 		if (strcmp(arg, "on") == 0) { //demo on
 			source = SRC_BOT; //En el juego sigue la zona; en lo demas sube y baja
 			uart_Print("demo: on (simulacion, la pantalla dice SIM)\r\n"); //Mensaje por la terminal
@@ -3818,17 +3817,17 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			uart_Print("oled: recuperando (apagar 0.5 s y prender)...\r\n"); //Mensaje por la terminal
 		}
 		else {
-			snprintf(msg, sizeof msg, "oled: %s   cuadros %lu   errores I2C %lu   recuperaciones %lu de %lu intentos   watchdog %lu\r\n",
-			         oled_fault ? "EN FALLA" : "ok", (unsigned long) oled_frames, (unsigned long) oled_GetErrors(),
+			snprintf(msg, sizeof msg, "oled: %s   cuadros %lu   errores I2C %lu   recuperaciones %lu de %lu intentos   watchdog %lu\r\n", //Arma el texto de la pantalla
+			         oled_fault ? "EN FALLA" : "ok", (unsigned long) oled_frames, (unsigned long) oled_GetErrors(), //Valores del texto
 			         (unsigned long) oled_recoveries, (unsigned long) oled_attempts, (unsigned long) oled_watchdogs); //Arma el texto
 			uart_Print(msg); //Lo manda por la terminal (DMA)
-			snprintf(msg, sizeof msg, "  errores por tipo: no contesto %lu   ruido en el bus %lu   linea en 0 (timeout) %lu   apagadas por PC0 %lu\r\n",
+			snprintf(msg, sizeof msg, "  errores por tipo: no contesto %lu   ruido en el bus %lu   linea en 0 (timeout) %lu   apagadas por PC0 %lu\r\n", //Arma el texto de errores por tipo
 			         (unsigned long) oled_err_af, (unsigned long) oled_err_bus, (unsigned long) oled_err_to, (unsigned long) oled_pwr_cycles); //Arma el texto
 			uart_Print(msg); //Lo manda por la terminal (DMA)
 			if (oled_fault) { //Por que no se recupera
-				snprintf(msg, sizeof msg, "  ultimo intento: error HAL 0x%02lX%s%s%s%s, SCL=%u SDA=%u\r\n", (unsigned long) oled_last_err,
-				         (oled_last_err & HAL_I2C_ERROR_AF) ? " (nadie contesta)" : "", (oled_last_err & HAL_I2C_ERROR_BERR) ? " (error de bus)" : "",
-				         (oled_last_err & HAL_I2C_ERROR_ARLO) ? " (bus disputado)" : "", (oled_last_err & HAL_I2C_ERROR_TIMEOUT) ? " (timeout)" : "",
+				snprintf(msg, sizeof msg, "  ultimo intento: error HAL 0x%02lX%s%s%s%s, SCL=%u SDA=%u\r\n", (unsigned long) oled_last_err, //Arma el texto del ultimo error
+				         (oled_last_err & HAL_I2C_ERROR_AF) ? " (nadie contesta)" : "", (oled_last_err & HAL_I2C_ERROR_BERR) ? " (error de bus)" : "", //Que significa cada bit del error
+				         (oled_last_err & HAL_I2C_ERROR_ARLO) ? " (bus disputado)" : "", (oled_last_err & HAL_I2C_ERROR_TIMEOUT) ? " (timeout)" : "", //Que significa cada bit del error
 				         oled_scl, oled_sda); //Arma el texto
 				uart_Print(msg); //Lo manda por la terminal (DMA)
 				if (!oled_sda || !oled_scl) { //Una linea quedo en 0
@@ -3852,7 +3851,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
  * SYSCLK = HSI / PLLM x PLLN / PLLP = 16 MHz / 8 x 100 / 2 = 100 MHz
  * Se llena una "ficha" con los osciladores (osc) y otra con los divisores de los buses (clk),
  * y la HAL escribe los registros del RCC con esos valores. */
-void SystemClock_Config(void){
+void SystemClock_Config(void){ //Configura el reloj a 100 MHz
 	RCC_OscInitTypeDef osc = {0}; //Ficha de los osciladores, todo en 0 al empezar
 	RCC_ClkInitTypeDef clk = {0}; //Ficha de los divisores de los buses
 
@@ -3887,7 +3886,7 @@ void SystemClock_Config(void){
 
 /* DWT: contador de ciclos del CPU (sube 1 en cada ciclo de 10 ns a 100 MHz).
  * Se usa para esperas de microsegundos en la recuperacion del bus, sin HAL_Delay */
-void init_DWT(void){
+void init_DWT(void){ //Prende el contador de ciclos (DWT)
 	CoreDebug->DEMCR &= ~(CoreDebug_DEMCR_TRCENA_Msk); //Limpia el bit TRCENA [Puntero: CoreDebug->DEMCR: "->" lee el campo DEMCR en la direccion que guarda CoreDebug]
 	CoreDebug->DEMCR |= (CoreDebug_DEMCR_TRCENA_Msk); //Habilita el bloque de trazas (donde vive el DWT) [Puntero: CoreDebug->DEMCR]
 	DWT->CYCCNT = 0; //Contador en 0 [Puntero: DWT->CYCCNT: "->" escribe el campo CYCCNT en la direccion que guarda DWT]
@@ -3896,7 +3895,7 @@ void init_DWT(void){
 }
 
 //Espera us microsegundos contando ciclos (100 ciclos = 1 us a 100 MHz)
-void delay_us(uint32_t us){
+void delay_us(uint32_t us){ //Espera us microsegundos contando ciclos
 	uint32_t start = DWT->CYCCNT; //Ciclos al empezar [Puntero: DWT->CYCCNT]
 	uint32_t cycles = us * (SystemCoreClock / 1000000U); //Ciclos que hay que esperar
 	while ((DWT->CYCCNT - start) < cycles) { //La resta funciona aunque el contador de la vuelta [Puntero: DWT->CYCCNT]
@@ -3904,7 +3903,7 @@ void delay_us(uint32_t us){
 }
 
 //Pines de uso general: PH1 (blink), PA2/PA3 (USART2) y PA7 (MOSI de la tira)
-void init_GPIO(void){
+void init_GPIO(void){ //Configura los pines de los botones, PH1 y PC0
 	GPIO_InitTypeDef gpio = {0}; //Ficha de configuracion de pines
 
 	// Activando el reloj de los puertos
@@ -3992,7 +3991,7 @@ void init_GPIO(void){
 
 /* USART2 a 115200 8N1 con dos DMA: uno recibe (stream 5) y otro envia (stream 6).
  * Al final se activan sus interrupciones en el NVIC con prioridad 2 */
-void init_USART2(void){
+void init_USART2(void){ //Configura la USART2 con DMA
 	__HAL_RCC_USART2_CLK_ENABLE(); //Reloj del USART2
 
 	// Configurando la UART
@@ -4055,7 +4054,7 @@ void init_USART2(void){
  * Se usa al arrancar y tambien en cada recuperacion de la pantalla (display_Recover).
  * Solo se usan funciones bloqueantes con timeout (sin interrupciones ni DMA en el I2C):
  * asi nunca queda una transferencia "a medias" esperando un callback que no llega */
-void init_I2C1(void){
+void init_I2C1(void){ //Configura el I2C1 para la pantalla
 	GPIO_InitTypeDef gpio = {0}; //Ficha de los pines
 
 	i2c_BusRecovery(GPIOB, GPIO_PIN_6, GPIO_PIN_7); //Por si la pantalla quedo sosteniendo SDA
@@ -4129,7 +4128,7 @@ void i2c_BusRecovery(GPIO_TypeDef *port, uint16_t scl, uint16_t sda){ //[Puntero
 }
 
 //SPI1 maestro a 6.25 MHz, solo se usa MOSI, transmision por DMA2 stream 3 canal 3
-void init_SPI1(void){
+void init_SPI1(void){ //Configura el SPI1 con DMA para la tira
 	__HAL_RCC_SPI1_CLK_ENABLE(); //Reloj del SPI1
 	__HAL_RCC_DMA2_CLK_ENABLE(); //Reloj del DMA2
 
@@ -4177,7 +4176,7 @@ void init_SPI1(void){
  *   rango 1 = canal 0 (PA0, EMG), rango 2 = canal 1 (PA1, VRX), rango 3 = canal 4 (PA4, VRY).
  * DMA2 stream 0 canal 0 en modo circular: llena adc_buf[1536] una y otra vez y avisa en la
  * mitad (HAL_ADC_ConvHalfCpltCallback) y al final (HAL_ADC_ConvCpltCallback) */
-void init_ADC1(void){
+void init_ADC1(void){ //Configura el ADC1 con DMA (EMG y joystick)
 	ADC_ChannelConfTypeDef ch = {0}; //Ficha del canal
 
 	__HAL_RCC_ADC1_CLK_ENABLE(); //Reloj del ADC1
@@ -4249,7 +4248,7 @@ void init_ADC1(void){
 /* TIM2: cuenta a 100 MHz (2 x APB1) de 0 a 26041 y vuelve a 0: 3839.95 veces por segundo.
  * Cada vez que vuelve a 0 manda el pulso TRGO al ADC1. NO tiene interrupcion: el disparo es
  * por hardware, asi el muestreo es exacto aunque la CPU este ocupada */
-void init_timer2(void){
+void init_timer2(void){ //Configura el TIM2: dispara el ADC a 3840 Hz
 	TIM_MasterConfigTypeDef master = {0}; //Ficha de la salida de disparo
 
 	__HAL_RCC_TIM2_CLK_ENABLE(); //Reloj del TIM2
@@ -4273,7 +4272,7 @@ void init_timer2(void){
 }
 
 //TIM3: evento de actualizacion cada 20 ms (tick de la aplicacion). Reloj de TIM3 = 2 x APB1 = 100 MHz
-void init_timer3(void){
+void init_timer3(void){ //Configura el TIM3: tick de 20 ms
 	__HAL_RCC_TIM3_CLK_ENABLE(); //Reloj del TIM3
 
 	htim3.Instance = TIM3; //Esta ficha es del TIM3
@@ -4290,7 +4289,7 @@ void init_timer3(void){
 }
 
 //TIM4: evento de actualizacion cada 250 ms (blinky)
-void init_timer4(void){
+void init_timer4(void){ //Configura el TIM4: parpadeo cada 250 ms
 	__HAL_RCC_TIM4_CLK_ENABLE(); //Reloj del TIM4
 
 	htim4.Instance = TIM4; //Esta ficha es del TIM4
@@ -4307,7 +4306,7 @@ void init_timer4(void){
 }
 
 //Trampa: apaga las interrupciones y se queda aqui (el LED de PH1 deja de parpadear)
-void Error_Handler(void){
+void Error_Handler(void){ //Si algo falla al configurar, se queda aqui
 	__disable_irq(); //Ningun timbre vuelve a sonar [Interrupcion: apaga las interrupciones]
 	while (1) { //Se queda aqui para siempre
 	}

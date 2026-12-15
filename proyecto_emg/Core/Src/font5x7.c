@@ -9,7 +9,7 @@
 
 #include "font5x7.h" //el tamano y los limites de la tabla
 
-const uint8_t font5x7[FONT_LAST - FONT_FIRST + 1][FONT_WIDTH] = {
+const uint8_t font5x7[FONT_LAST - FONT_FIRST + 1][FONT_WIDTH] = { //Tabla de letras: una fila por letra, 5 columnas cada una
 	{0x00, 0x00, 0x00, 0x00, 0x00}, /* ' ' */
 	{0x00, 0x00, 0x5F, 0x00, 0x00}, /* '!' */
 	{0x00, 0x07, 0x00, 0x07, 0x00}, /* '"' */

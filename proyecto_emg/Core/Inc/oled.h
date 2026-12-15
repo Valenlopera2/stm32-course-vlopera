@@ -4,8 +4,8 @@
  * Autor: Valentina Lopera Urrego
  */
 
-#ifndef _OLED_H_
-#define _OLED_H_
+#ifndef _OLED_H_ //Si todavia no se incluyo este archivo...
+#define _OLED_H_ //...se marca como incluido (asi no se repite)
 
 #include <stdbool.h> //para poder usar bool, true y false
 #include <stdint.h>  //para los tipos con tamano fijo, como uint8_t
@@ -17,11 +17,11 @@
 #define OLED_PAGES  (OLED_HEIGHT / 8U) //la RAM del SSD1306 va en paginas de 8 filas
 
 //Lo que devuelve oled_FlushStep despues de mandar una pagina
-typedef enum {
+typedef enum { //Lo que devuelve oled_FlushStep
 	OLED_STEP_MORE,  //la pagina salio bien y faltan mas
 	OLED_STEP_DONE,  //salio la ultima pagina: cuadro completo
 	OLED_STEP_ERROR  //la pagina NO salio (el I2C fallo): hay que recuperar la pantalla
-} oled_step_t;
+} oled_step_t; //oled_step_t: el tipo de ese resultado
 
 bool oled_Init(I2C_HandleTypeDef *hi2c);                                //guarda el bus y manda la secuencia de arranque, false si no responde
 bool oled_IsPresent(void);                                              //true si el ultimo oled_Init() encontro la pantalla

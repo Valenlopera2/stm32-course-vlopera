@@ -27,10 +27,9 @@
  *   estados manda una pagina por vuelta del ciclo (oled_FlushStep) y nunca se
  *   queda bloqueada mandando la pantalla completa.
  *
- * POR QUE NO SE VUELVE A PAUSAR (lo que cambio desde el examen):
- *   En el examen el resultado de cada envio se ignoraba ((void)oled_SendPage). Si un
- *   mensaje I2C fallaba (ruido, un NACK, el bus ocupado), los siguientes tambien fallaban
- *   y la pantalla se quedaba congelada sin que nadie se enterara. Ahora:
+ * COMO EVITO QUE LA PANTALLA SE QUEDE CONGELADA:
+ *   Si un mensaje I2C falla (ruido, un NACK, el bus ocupado) y nadie se entera, los
+ *   siguientes tambien fallan y la pantalla se queda quieta. Por eso:
  *     1. oled_FlushStep dice si la pagina salio (OLED_STEP_ERROR si no) y cuenta el error.
  *     2. Con un error, main.c deja de dibujar y hace la recuperacion: suelta el bus,
  *        reinicia el I2C1 y vuelve a llamar a oled_Init (secuencia de arranque completa).
@@ -39,7 +38,7 @@
  *        tan rapido que el I2C no alcanzo a fallar (se reinicio apagada y con la configuracion
  *        de fabrica). Como cada cuadro manda las 8 paginas, la imagen vuelve en el siguiente
  *        cuadro: en menos de 0.5 s la pantalla queda bien sola.
- *   La pantalla queda sola en el I2C1: ya no comparte bus con el acelerometro.
+ *   La pantalla va sola en el I2C1: nadie mas usa ese bus.
  */
 
 #include <stddef.h>   //Para el tipo size_t (tamanos e indices)
@@ -62,7 +61,10 @@ static bool text_on = true;                           //Color de las letras: tru
 /* Secuencia de arranque del SSD1306 128x64 (comandos sacados del datasheet) */
 static const uint8_t oled_init_cmds[] = { //const = es una tabla fija, queda en la flash
 	0xAE,       //Pantalla apagada mientras la configuro
-	0xD5, 0x80, //Divisor del reloj interno de la pantalla, valor recomendado
+	0xD5, 0xF0, //Reloj interno al maximo (bits 7-4 = 0xF) y divisor 1 (bits 3-0 = 0). La pantalla barre
+	            //sus 64 filas de a una: f_cuadro = Fosc / (D x K x 64), con K = 1 + 15 + 50 = 66 por la
+	            //precarga 0xF1. Con 0x80 (~370 kHz) da ~88 Hz y una camara ve la franja del barrido; con
+	            //0xF0 el oscilador es el mas rapido y la franja casi no se nota
 	0xA8, 0x3F, //Numero de filas: 64 (0x3F = 63, cuenta desde 0)
 	0xD3, 0x00, //Sin desplazamiento vertical
 	0x40,       //La primera fila de la memoria es la fila de arriba de la pantalla
@@ -83,8 +85,8 @@ static const uint8_t oled_init_cmds[] = { //const = es una tabla fija, queda en 
 /* Configuracion que se reenvia cada 0.5 s (oled_KeepAlive). Es la misma de arriba, pero sin
  * el 0xAE (apagar): asi se corrige cualquier registro que el ruido (o un reinicio de la
  * pantalla al reconectarla) haya cambiado, sin que la pantalla parpadee */
-static const uint8_t oled_keep_cmds[] = {
-	0xD5, 0x80, //Reloj interno
+static const uint8_t oled_keep_cmds[] = { //Tabla que se reenvia cada 0.5 s (queda en la flash)
+	0xD5, 0xF0, //Reloj interno al maximo (barrido mas rapido: la camara no ve la franja)
 	0xA8, 0x3F, //64 filas
 	0xD3, 0x00, //Sin desplazamiento vertical
 	0x40,       //Primera fila arriba
@@ -126,20 +128,20 @@ bool oled_Init(I2C_HandleTypeDef *hi2c) //[Puntero: hi2c = direccion de la ficha
 }
 
 /* oled_IsPresent: dice si el ultimo oled_Init encontro la pantalla. La usa main.c en info y oled */
-bool oled_IsPresent(void)
+bool oled_IsPresent(void) //true si la pantalla contesto al arrancar
 {
 	return oled_present; //Lo que quedo guardado en oled_Init
 }
 
 /* oled_Clear: borra el framebuffer. La pantalla cambia cuando se manda */
-void oled_Clear(void)
+void oled_Clear(void) //Borra el framebuffer (todo negro)
 {
 	memset(framebuffer, 0, sizeof framebuffer); //Pone los 1024 bytes en 0 (todos los pixeles apagados)
 }
 
 /* oled_SetPixel: prende o apaga un pixel en el framebuffer. Si (x, y) queda fuera de la
  * pantalla no hace nada, asi las otras funciones de dibujo no tienen que revisar bordes */
-void oled_SetPixel(int16_t x, int16_t y, bool on)
+void oled_SetPixel(int16_t x, int16_t y, bool on) //Prende o apaga un pixel del framebuffer
 {
 	size_t index; //En que byte del framebuffer esta el pixel
 	uint8_t mask; //Que bit de ese byte es el pixel
@@ -161,7 +163,7 @@ void oled_SetPixel(int16_t x, int16_t y, bool on)
 }
 
 /* oled_DrawVLine: linea vertical en la columna x, de y0 a y1 (en cualquier orden) */
-void oled_DrawVLine(int16_t x, int16_t y0, int16_t y1)
+void oled_DrawVLine(int16_t x, int16_t y0, int16_t y1) //Raya vertical de y0 a y1 en la columna x
 {
 	int16_t y;     //Fila actual
 	int16_t y_aux; //Auxiliar para intercambiar
@@ -169,8 +171,8 @@ void oled_DrawVLine(int16_t x, int16_t y0, int16_t y1)
 	if (y0 > y1) //Vienen al reves?
 	{
 		y_aux = y0; //Los intercambio para ir siempre de arriba hacia abajo
-		y0 = y1;
-		y1 = y_aux;
+		y0 = y1; //y0 pasa a ser el de arriba
+		y1 = y_aux; //y1 queda con el valor que tenia y0
 	}
 	for (y = y0; y <= y1; y++) //Recorre las filas
 	{
@@ -180,7 +182,7 @@ void oled_DrawVLine(int16_t x, int16_t y0, int16_t y1)
 
 /* oled_DrawHLine: linea horizontal en la fila y, de x0 a x1.
  * dotted = 1 continua, 2 un pixel si y otro no, 3 uno de cada tres... */
-void oled_DrawHLine(int16_t x0, int16_t x1, int16_t y, uint8_t dotted)
+void oled_DrawHLine(int16_t x0, int16_t x1, int16_t y, uint8_t dotted) //Raya horizontal de x0 a x1 en la fila y (punteada si dotted no es 0)
 {
 	int16_t x; //Columna actual
 
@@ -196,13 +198,13 @@ void oled_DrawHLine(int16_t x0, int16_t x1, int16_t y, uint8_t dotted)
 
 /* oled_SetTextColor: true = letras prendidas (normal); false = letras apagadas, para escribir
  * sobre un rectangulo relleno (el boton seleccionado del menu). Queda asi hasta cambiarlo */
-void oled_SetTextColor(bool on)
+void oled_SetTextColor(bool on) //Elige si las letras se dibujan prendidas o apagadas
 {
 	text_on = on; //Lo usan oled_DrawChar y oled_DrawString
 }
 
 /* oled_DrawRect: solo el borde de un rectangulo con su esquina de arriba a la izquierda en (x, y) */
-void oled_DrawRect(int16_t x, int16_t y, int16_t w, int16_t h)
+void oled_DrawRect(int16_t x, int16_t y, int16_t w, int16_t h) //Contorno de un rectangulo
 {
 	if ((w <= 0) || (h <= 0)) //Un rectangulo sin tamano?
 	{
@@ -215,7 +217,7 @@ void oled_DrawRect(int16_t x, int16_t y, int16_t w, int16_t h)
 }
 
 /* oled_FillRect: rectangulo relleno. Con on = false sirve para borrar un pedazo */
-void oled_FillRect(int16_t x, int16_t y, int16_t w, int16_t h, bool on)
+void oled_FillRect(int16_t x, int16_t y, int16_t w, int16_t h, bool on) //Rectangulo lleno (prendido o apagado)
 {
 	int16_t i; //Columna actual
 	int16_t j; //Fila actual
@@ -232,7 +234,7 @@ void oled_FillRect(int16_t x, int16_t y, int16_t w, int16_t h, bool on)
 /* oled_DrawCircle: circulo de radio r con centro en (xc, yc).
  * Recorre el cuadrado que lo encierra y prende los pixeles cuya distancia al centro cumple
  * x^2 + y^2 <= r^2 (relleno) o queda en el anillo del borde (solo el borde) */
-void oled_DrawCircle(int16_t xc, int16_t yc, int16_t r, bool fill)
+void oled_DrawCircle(int16_t xc, int16_t yc, int16_t r, bool fill) //Circulo de radio r (lleno si fill)
 {
 	int16_t dx;  //Distancia horizontal al centro
 	int16_t dy;  //Distancia vertical al centro
@@ -257,7 +259,7 @@ void oled_DrawCircle(int16_t xc, int16_t yc, int16_t r, bool fill)
 
 /* oled_DrawChar: dibuja una letra con su esquina de arriba a la izquierda en (x, y).
  * Con scale cada pixel de la letra se vuelve un cuadrado de scale x scale (letra mas grande) */
-void oled_DrawChar(int16_t x, int16_t y, char c, uint8_t scale)
+void oled_DrawChar(int16_t x, int16_t y, char c, uint8_t scale) //Dibuja una letra de 5 x 7 (scale la agranda)
 {
 	uint8_t col;   //Columna de la letra (0 a 4)
 	uint8_t row;   //Fila de la letra (0 a 7)
@@ -304,12 +306,12 @@ void oled_DrawString(int16_t x, int16_t y, const char *text, uint8_t scale) //[P
 	}
 }
 
-/* oled_FlushStep: manda la siguiente pagina del framebuffer (una sola, unos 3 ms).
- * La llama la maquina de estados en STATE_FLUSH. Ahora SI revisa si la pagina salio:
+/* oled_FlushStep: manda la siguiente pagina del framebuffer (una sola, unos 12 ms a 100 kHz).
+ * La llama la maquina de estados en STATE_FLUSH. Revisa si la pagina salio:
  *   OLED_STEP_MORE  = salio bien y faltan paginas
  *   OLED_STEP_DONE  = salio la ultima (la 7): cuadro completo
  *   OLED_STEP_ERROR = fallo: main.c deja de dibujar y recupera la pantalla */
-oled_step_t oled_FlushStep(void)
+oled_step_t oled_FlushStep(void) //Manda una pagina y dice como le fue
 {
 	if (!oled_present) //No hay pantalla?
 	{
@@ -331,13 +333,13 @@ oled_step_t oled_FlushStep(void)
 }
 
 /* oled_FlushReset: el siguiente oled_FlushStep empieza en la pagina 0 (para un cuadro nuevo) */
-void oled_FlushReset(void)
+void oled_FlushReset(void) //El siguiente envio empieza en la pagina 0
 {
 	flush_page = 0U; //Desde arriba
 }
 
 /* oled_FlushAll: manda las 8 paginas de una vez. Solo se usa al arrancar y al recuperar */
-bool oled_FlushAll(void)
+bool oled_FlushAll(void) //Manda las 8 paginas seguidas (solo al arrancar)
 {
 	uint8_t page; //Pagina actual
 
@@ -354,7 +356,7 @@ bool oled_FlushAll(void)
 }
 
 /* oled_KeepAlive: reenvia la configuracion (oled_keep_cmds). main.c la llama cada 0.5 s */
-bool oled_KeepAlive(void)
+bool oled_KeepAlive(void) //Reenvia la configuracion sin apagar la pantalla
 {
 	if (!oled_present) //No hay pantalla?
 	{
@@ -369,7 +371,7 @@ bool oled_KeepAlive(void)
 }
 
 /* oled_GetErrors: cuantos mensajes I2C han fallado (para el comando oled) */
-uint32_t oled_GetErrors(void)
+uint32_t oled_GetErrors(void) //Cuantos mensajes I2C han fallado
 {
 	return oled_errors; //El contador
 }
@@ -382,7 +384,7 @@ static bool oled_Command(const uint8_t *cmds, uint16_t len) //[Puntero: cmds = d
 }
 
 /* oled_SendPage: ubica el cursor de la pantalla al inicio de la pagina y manda sus 128 bytes */
-static bool oled_SendPage(uint8_t page)
+static bool oled_SendPage(uint8_t page) //Manda una pagina (128 bytes) por I2C
 {
 	uint8_t cmds[3]; //Los 3 comandos para ubicarse
 

@@ -69,7 +69,7 @@ void ws2812_TxDone(void) //[Interrupcion: se ejecuta dentro de la interrupcion d
 }
 
 /* ws2812_SetPixel: guarda el color de un LED en la tabla. Se ve cuando se llama ws2812_Show */
-void ws2812_SetPixel(uint16_t index, uint8_t r, uint8_t g, uint8_t b)
+void ws2812_SetPixel(uint16_t index, uint8_t r, uint8_t g, uint8_t b) //Guarda el color de un LED en la memoria
 {
 	if (index >= WS2812_LED_COUNT) //Ese LED no existe (solo hay 0 a 3)?
 	{
@@ -95,20 +95,20 @@ void ws2812_GetPixel(uint16_t index, uint8_t *r, uint8_t *g, uint8_t *b) //[Punt
 }
 
 /* ws2812_Clear: pone todos los LEDs en negro (en la tabla, no en la tira) */
-void ws2812_Clear(void)
+void ws2812_Clear(void) //Todos los LEDs en negro (en la memoria)
 {
 	memset(colors, 0, sizeof colors); //Los 12 bytes de colores en 0
 }
 
 /* ws2812_SetBrightness: guarda el brillo; se aplica al convertir a bytes */
-void ws2812_SetBrightness(uint8_t level)
+void ws2812_SetBrightness(uint8_t level) //Guarda el brillo (0 a 255)
 {
 	brightness = level; //0 apaga todo, 255 es el maximo
 }
 
 /* ws2812_Show: si el DMA esta libre, convierte los colores en bytes de SPI y arranca el envio.
  * Devuelve false si el envio anterior no ha terminado (se intenta despues) */
-bool ws2812_Show(void)
+bool ws2812_Show(void) //Manda los colores por SPI con DMA
 {
 	if (spi_busy) //El DMA todavia esta leyendo spi_buf?
 	{
@@ -126,7 +126,7 @@ bool ws2812_Show(void)
 
 /* ws2812_Encode: pasa la tabla de colores a la cadena de bytes del SPI, aplicando el brillo.
  * Cada bit del LED se vuelve un byte de SPI */
-static void ws2812_Encode(void)
+static void ws2812_Encode(void) //Convierte los colores en bytes de SPI (un byte por bit)
 {
 	uint32_t pos = WS_LEAD_BYTES;          //Siguiente byte de spi_buf (empiezo despues del byte de inicio)
 	uint16_t led;                          //LED actual (0 a 3)

@@ -4,14 +4,14 @@
  * Autor: Valentina Lopera Urrego
  */
 
-#ifndef _WS2812_H_
-#define _WS2812_H_
+#ifndef _WS2812_H_ //Si todavia no se incluyo este archivo...
+#define _WS2812_H_ //...se marca como incluido (asi no se repite)
 
 #include <stdbool.h> //para poder usar bool, true y false
 #include <stdint.h>  //para los tipos con tamano fijo, como uint8_t
 #include "stm32f4xx_hal.h" //para SPI_HandleTypeDef
 
-#define WS2812_LED_COUNT 4U //cantidad de LEDs de la tira (se quito uno: quedan 4)
+#define WS2812_LED_COUNT 4U //cantidad de LEDs de la tira
 
 void ws2812_Init(SPI_HandleTypeDef *hspi);                           //guarda el SPI (ya configurado en main.c) y apaga la tira
 void ws2812_SetPixel(uint16_t index, uint8_t r, uint8_t g, uint8_t b); //color de un LED (se ve despues de ws2812_Show)
