@@ -23,7 +23,7 @@
  *   Cada mensaje empieza con un byte de control: 0x00 = lo que sigue son
  *   comandos, 0x40 = lo que sigue son pixeles para su memoria. Por eso uso
  *   HAL_I2C_Mem_Write poniendo el byte de control donde iria el "registro".
- *   A 400 kHz una pagina (128 bytes) tarda unos 3 ms, por eso la maquina de
+ *   A 100 kHz una pagina (128 bytes) tarda unos 12 ms, por eso la maquina de
  *   estados manda una pagina por vuelta del ciclo (oled_FlushStep) y nunca se
  *   queda bloqueada mandando la pantalla completa.
  *
@@ -34,8 +34,11 @@
  *     1. oled_FlushStep dice si la pagina salio (OLED_STEP_ERROR si no) y cuenta el error.
  *     2. Con un error, main.c deja de dibujar y hace la recuperacion: suelta el bus,
  *        reinicia el I2C1 y vuelve a llamar a oled_Init (secuencia de arranque completa).
- *     3. Cada 5 s main.c llama a oled_KeepAlive, que reenvia la configuracion por si un
- *        pico de ruido la cambio sin que el I2C se diera cuenta (pantalla corrida o negra).
+ *     3. Cada 0.5 s main.c llama a oled_KeepAlive, que reenvia TODA la configuracion por si
+ *        un pico de ruido la cambio, o si la pantalla se desconecto y se volvio a conectar
+ *        tan rapido que el I2C no alcanzo a fallar (se reinicio apagada y con la configuracion
+ *        de fabrica). Como cada cuadro manda las 8 paginas, la imagen vuelve en el siguiente
+ *        cuadro: en menos de 0.5 s la pantalla queda bien sola.
  *   La pantalla queda sola en el I2C1: ya no comparte bus con el acelerometro.
  */
 
@@ -47,7 +50,7 @@
 
 #define OLED_CTRL_CMD  0x00U //Byte de control: lo que sigue son comandos
 #define OLED_CTRL_DATA 0x40U //Byte de control: lo que sigue son pixeles para la memoria
-#define OLED_TIMEOUT   10U   //Milisegundos maximos que espero cada mensaje I2C (una pagina tarda ~3 ms)
+#define OLED_TIMEOUT   30U   //Milisegundos maximos que espero cada mensaje I2C (una pagina tarda ~12 ms a 100 kHz)
 
 static I2C_HandleTypeDef *oled_i2c = NULL;           //El bus I2C que me pasa main.c (&hi2c1). [Puntero: guarda la direccion de hi2c1; NULL = todavia no tiene]
 static uint8_t framebuffer[OLED_WIDTH * OLED_PAGES]; //La copia de la pantalla: 128 x 8 = 1024 bytes, un bit por pixel
@@ -77,10 +80,11 @@ static const uint8_t oled_init_cmds[] = { //const = es una tabla fija, queda en 
 	0xAF,       //Pantalla encendida
 };
 
-/* Configuracion que se reenvia cada 5 s (oled_KeepAlive). Es la misma de arriba, pero sin
- * el 0xAE (apagar): asi se corrige cualquier registro que el ruido haya cambiado sin que
- * la pantalla parpadee */
+/* Configuracion que se reenvia cada 0.5 s (oled_KeepAlive). Es la misma de arriba, pero sin
+ * el 0xAE (apagar): asi se corrige cualquier registro que el ruido (o un reinicio de la
+ * pantalla al reconectarla) haya cambiado, sin que la pantalla parpadee */
 static const uint8_t oled_keep_cmds[] = {
+	0xD5, 0x80, //Reloj interno
 	0xA8, 0x3F, //64 filas
 	0xD3, 0x00, //Sin desplazamiento vertical
 	0x40,       //Primera fila arriba
@@ -90,6 +94,9 @@ static const uint8_t oled_keep_cmds[] = {
 	0xC8,       //Filas al reves
 	0xDA, 0x12, //Pines COM para 128x64
 	0x81, 0xCF, //Contraste
+	0xD9, 0xF1, //Precarga
+	0xDB, 0x40, //VCOMH
+	0x2E,       //Sin scroll
 	0xA4,       //Mostrar la memoria
 	0xA6,       //No invertido
 	0xAF,       //Encendida
@@ -346,7 +353,7 @@ bool oled_FlushAll(void)
 	return true; //Las 8 salieron
 }
 
-/* oled_KeepAlive: reenvia la configuracion (oled_keep_cmds). main.c la llama cada 5 s */
+/* oled_KeepAlive: reenvia la configuracion (oled_keep_cmds). main.c la llama cada 0.5 s */
 bool oled_KeepAlive(void)
 {
 	if (!oled_present) //No hay pantalla?
