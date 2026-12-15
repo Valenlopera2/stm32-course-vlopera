@@ -31,6 +31,16 @@
  *   alto cambiaria un 0 por un 1. Despues del ultimo byte el MOSI queda en bajo;
  *   mas de 50 us en bajo (reset) hacen que los LEDs muestren el color nuevo.
  *   El SCK (PA5) y el MISO (PA6) no se sacan al pin: solo se usa el MOSI (PA7).
+ *
+ * COMO ESTA CONECTADA:
+ *   - Alimentacion de 5 V con un diodo 1N4007 en serie: la tira queda en ~4.3 V. La tira lee
+ *     un 1 desde 0.7 x VDD; con 5 V serian 3.5 V y el 3.3 V del STM32 no alcanzaria. Con 4.3 V
+ *     el umbral baja a ~3.0 V y el 3.3 V si se lee como 1.
+ *   - GND propio: la corriente de los LEDs (hasta 60 mA cada uno) regresa por su propio cable
+ *     hasta la Nucleo, para que no haga ruido en la tierra de la pantalla ni del EMG.
+ *   - Condensador de 100 uF a la entrada: da los picos de corriente sin que caiga el 5 V.
+ *   - Resistencia de 330 ohm en serie con el dato: suaviza el flanco y evita rebotes.
+ *   - Pull-down interna en PA7: si el SPI no maneja el pin, queda en 0 y la tira no ve basura.
  */
 
 #include <string.h>        //Para memset (llenar memoria con un valor)

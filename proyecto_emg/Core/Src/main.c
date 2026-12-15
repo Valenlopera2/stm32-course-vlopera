@@ -39,6 +39,9 @@
  *   y a veces la pantalla se trababa sosteniendo SDA en 0 (solo volvia quitandole el VCC).
  *   A 100 kHz (modo estandar) se aceptan flancos de hasta 1 us. Los pines van en velocidad
  *   LOW: flancos mas suaves, menos rebote en los cables y menos ruido al cable de al lado.
+ *   Ademas el I2C tiene prendido su filtro digital de ruido (FLTR = 15): ignora cualquier pulso
+ *   mas corto que 15 ciclos de APB1 = 15 x 20 ns = 300 ns. Lo que se pierde: la pantalla da
+ *   ~10 cuadros por segundo en vez de ~16, que alcanza para el medidor y el juego.
  * - PC0 = interruptor de la alimentacion de la OLED (OPCIONAL). Con un transistor PNP
  *   (2N3906, BC557, S8550): emisor a 3V3, colector al VCC de la pantalla, base a PC0 por 1 kohm.
  *   PC0 = 0 -> pantalla prendida (asi arranca). Si la pantalla se traba sosteniendo SDA en 0
@@ -46,13 +49,68 @@
  *   y la vuelve a prender solo. Sin el transistor PC0 no hace nada y todo funciona igual.
  * - SPI1, AF05, solo MOSI -> PA7 (D11) -> DIN de la tira WS2812B de 4 LEDs (alimentada a 5 V,
  *   con un diodo en serie para que el "1" de 3.3 V del STM32 alcance). DO queda libre.
+ *   TIERRA DE LA TIRA: cada LED gasta hasta 60 mA y la corriente cambia de golpe con cada
+ *   color. Si volviera por el mismo GND de la pantalla y del ADC, el cable y la protoboard
+ *   harian una caida V = I x R (0.2 A x 0.1 ohm = 20 mV): ruido en el I2C y tan grande como
+ *   el EMG en reposo (~15 mV). Por eso la tira regresa por SU PROPIO cable de GND hasta la
+ *   Nucleo y la fuente (tierra en estrella). Las tierras siguen unidas (el dato necesita la
+ *   misma referencia), pero en UN solo punto. Ademas:
+ *     - Condensador de 100 uF a la entrada de la tira: da los picos de corriente sin que caiga
+ *       el 5 V.
+ *     - Resistencia de 330 ohm en serie con el dato (PA7): suaviza el flanco y evita rebotes.
  * - PA0 (A0) = ADC1_IN0: senal del EMG que sale del adaptador de nivel (0 a 3.3 V, reposo en
  *   ~1.7 V). Tierra del circuito analogico unida con UN solo cable al GND de la Nucleo.
+ *
+ * CIRCUITO ANALOGICO (alimentado a +-15 V). Convierte los ~10 mV de la piel en un voltaje que
+ * el ADC puede leer: amplifica ~720 veces, deja solo la banda del EMG y la centra en ~1.7 V.
+ *   1. Electrodos: dos sobre el musculo (la senal es la diferencia entre ellos) y uno de
+ *      REFERENCIA sobre hueso, que pone el cuerpo a la tierra del circuito. Sin buena
+ *      referencia entra mucho 60 Hz y el amplificador se puede saturar (la senal se recorta).
+ *   2. AD621 (amplificador de instrumentacion), G = 100 con los pines 1 y 8 unidos: amplifica
+ *      la DIFERENCIA de los electrodos y rechaza lo que es COMUN a los dos, como la red (CMRR).
+ *      Medido apretando: 0.96 Vpp a su salida -> ~9.6 mVpp en la piel.
+ *   3. Notch doble T en 60 Hz: quita la red.
+ *   4. Pasa-altas de 19 Hz: quita el movimiento de los cables y la deriva lenta.
+ *   5. Etapas con el TL074: U2B da x1.5 y otra etapa ~x4.8. Entre la salida del AD621 y la
+ *      del TL074 hay x7.2 (medido: 6.88 Vpp apretando). Ganancia total ~100 x 7.2 = 720 (57 dB).
+ *   6. Pasa-bajas de 480 Hz: el EMG util llega hasta ~450 Hz. Sale por U2C (TL074, pata 8).
+ *   7. Adaptador al ADC (la salida del TL074 va de -3.4 a +3.4 V y el ADC solo lee 0 a 3.3 V):
+ *        - Centro: 22 k a 3.3 V y 39 k || 47 k (21.3 k) a GND. Calculado 3.3 x 21.3 / 43.3 =
+ *          1.62 V; medido 1.72 V (tolerancia de las resistencias).
+ *        - Atenuacion: R1 de 47 k + trimmer de 100 k en serie contra los ~10.8 k del divisor:
+ *          deja pasar como maximo ~19 %; el trimmer ajusta cuanto.
+ *        - Antialiasing: 33 nF a GND con esas resistencias = pasa-bajas de ~450-550 Hz
+ *          (f = 1 / (2 pi R C)), por debajo de la mitad de 3840 Hz (Nyquist).
+ *        - Proteccion: dos Schottky 1N5819 a 3.3 V y a GND; si la senal se pasa, la corriente
+ *          se va por el diodo y no por el pin.
  * - Joystick (alimentado a 3V3, NO a 5V: el ADC solo mide hasta 3.3 V):
  *     - VRX -> PA1 (A1) = ADC1_IN1      - VRY -> PA4 (A2) = ADC1_IN4
  *     - SW  -> PB0 (A3) = EXTI0, con filtro RC (ver "Boton" mas abajo)
  *     - El boton azul B1 de la Nucleo (PC13 = EXTI13) hace lo mismo que el SW (respaldo)
- * - Reservado: PA6 = TIM3_CH1 si al final entra el servo (PWM de 50 Hz)
+ * - PA6 = TIM3_CH1 queda libre (sirve para un servo con PWM de 50 Hz).
+ *
+ * PULL-UP Y PULL-DOWN: una entrada que no esta conectada a nada queda "flotando" y lee 0 o 1
+ * al azar. Una pull-up es una resistencia del pin a 3.3 V (en reposo lee 1); una pull-down, del
+ * pin a GND (en reposo lee 0). Las internas del STM32 son de ~40 k (gpio.Pull).
+ *   PB0 (SW)          pull-up interna + 10 k externa: en reposo 1, oprimido 0 -> flanco de
+ *                     bajada que dispara la EXTI0
+ *   PC13 (B1)         sin interna: la Nucleo ya trae su pull-up
+ *   PA0, PA1, PA4     ninguna (modo analogico): una pull-up cambiaria el voltaje que se mide
+ *   PB6, PB7 (I2C)    pull-up interna + 10 k del modulo: el I2C es open-drain, los pines solo
+ *                     bajan la linea y las pull-up la suben
+ *   PA2, PA3 (UART)   pull-up interna: la UART en reposo esta en 1
+ *   PA7 (tira)        pull-down interna: si el SPI no maneja el pin queda en 0 y la tira no
+ *                     ve basura
+ *
+ * MAESTRO Y ESCLAVO: el STM32 es maestro en todo, nunca trabaja como esclavo.
+ *   I2C1       el STM32 genera SCL y empieza cada mensaje; la OLED es la esclava (0x3C).
+ *              OwnAddress1 = 0 porque el maestro no necesita direccion propia.
+ *   SPI1       el STM32 da el reloj (SPI_MODE_MASTER); el SPI solo fabrica los pulsos de la tira.
+ *   TIM2->ADC  el TIM2 trabaja en modo maestro: su TRGO (TIM_TRGO_UPDATE) dispara el ADC.
+ *              MasterSlaveMode = DISABLE solo quiere decir que no se sincroniza con otro timer.
+ *   USART2     no hay maestro: es asincrona, los dos lados hablan cuando quieren.
+ *   El joystick y el EMG no son ni maestro ni esclavo: son sensores pasivos que se leen con el
+ *   ADC, y el boton con un GPIO con interrupcion externa.
  *
  * SOFTWARE
  * - Librerias HAL. El programa es una Maquina de Estados Finitos (FSM): un while(1) que da
@@ -139,10 +197,10 @@
  *        (hay que girar el trimmer para atenuar mas).
  *     8. Estado de la senal (solo se muestra en la pantalla SENAL y en el comando emg; no
  *        cambia la fuerza, la calibracion ni el juego):
- *          SIN SENAL  la ventana casi no varia (< 30 cuentas) o el DC no esta entre 1.2 y 2.3 V
+ *          SIN SENAL  la ventana casi no varia (< 30 cuentas), el DC no esta entre 0.4 y 2.9 V
+ *                     o el RMS de la banda es menor que 6 mV (sin electrodos da ~2 mV y con la
+ *                     mano relajada ~15 mV). El umbral se cambia con: emg umbral N
  *          SATURADA   alguna muestra toco 0 o 3.3 V
- *          RUIDO RED  la red (60 Hz y armonicos) pasa de 200 mV RMS y sobresale 10 veces del
- *                     fondo: electrodo suelto o seco (apretando fuerte sube todo parejo: no cuenta)
  *          CON SENAL  todo lo demas
  *        Para cambiar el texto el estado nuevo debe repetirse 6 ventanas seguidas (~0.4 s).
  * - Fuerza en % de la contraccion maxima (% MVC). Viene de:
@@ -286,7 +344,8 @@
  *   STATE_ERROR         (cualquiera)        STATE_IDLE          recuperacion
  *
  * Comandos:
- *   help | info | mode menu|force|game|signal|fft|led | zoom 1|2|4 | joy | joy swap|invx|invy
+ *   help | info | mode menu|force|game|signal|fft|led | zoom 1|2|4 | joy | joy arriba|abajo|izq|der|clic
+ *   joy swap|invx|invy
  *   test 1..3 | rank | rank clear | rank clear max|personal
  *   rank name max|personal N NOMBRE | rank del max|personal N  (editar el ranking solo por aqui)
  *   emg | emg capture | emg dump | fft dump | fft picos | band LO HI | notch on|off
@@ -350,11 +409,9 @@
 #define SAT_LOW          16U   //Una muestra por debajo de esto = el adaptador toco 0 V
 #define SAT_HIGH         4079U //Una muestra por encima de esto = toco 3.3 V
 #define SIG_FLAT_PP      30U   //Si la ventana varia menos de 30 cuentas (~24 mV pico a pico) no llega senal
-#define SIG_DC_MIN_MV    1200U //Nivel DC por debajo de esto: el adaptador no esta centrando (sin senal)
-#define SIG_DC_MAX_MV    2300U //Nivel DC por encima de esto: el adaptador no esta centrando (sin senal)
-#define SIG_MAINS_MV     200U  //60 Hz y armonicos por encima de 200 mV RMS...
-#define SIG_MAINS_RATIO  10U   //...y cada bin de la red 10 veces mas fuerte que el fondo: un electrodo suelto o seco
-                               //(el EMG es de banda ancha: apretando fuerte sube todo parejo y no cuenta como red)
+#define SIG_MIN_RMS_MV   6U    //RMS de la banda por debajo de esto: sin electrodos (medido: sin electrodos 2 mV, relajada ~15 mV)
+#define SIG_DC_MIN_MV    400U  //Nivel DC por debajo de esto: PA0 casi en 0 V (adaptador suelto: sin senal)
+#define SIG_DC_MAX_MV    2900U //Nivel DC por encima de esto: PA0 casi en 3.3 V (sin senal)
 #define SIG_CONFIRM      6U    //Ventanas seguidas (~0.4 s) con el mismo estado para cambiar el texto (no parpadea)
 #define CAL_MS           3000U //Duracion de cada calibracion
 #define DUMP_LINES       24U   //Lineas que manda cada pasada de STATE_DUMP
@@ -583,9 +640,10 @@ float emg_dc_mv = 0.0f; //Nivel DC de la ventana (mV): deberia estar en ~1700
 uint16_t emg_min = 0; //Muestra mas baja de la ventana (cuentas)
 uint16_t emg_max = 0; //Muestra mas alta de la ventana (cuentas)
 uint32_t sat_until = 0; //Hasta cuando se muestra SAT (ms)
-float mains_mv = 0.0f; //RMS de la red (60 Hz y sus armonicos) en la ventana (mV), para el estado de la senal
+float mains_mv = 0.0f; //RMS de la red (60 Hz y sus armonicos) en la ventana (mV), lo muestra el comando emg
 float mains_ratio = 0.0f; //Cuantas veces la red (por bin) supera el fondo entre armonicos (por bin)
-uint8_t sig_state = 0; //Estado que se muestra: 0 con senal, 1 sin senal, 2 saturada, 3 ruido de la red
+float sig_min_rms = (float) SIG_MIN_RMS_MV; //Umbral de SIN SENAL en mV RMS (se cambia con: emg umbral N)
+uint8_t sig_state = 0; //Estado que se muestra: 0 con senal, 1 sin senal, 2 saturada
 uint8_t sig_cand = 0; //Estado de la ultima ventana (candidato)
 uint8_t sig_count = 0; //Ventanas seguidas con el mismo candidato
 uint32_t emg_windows = 0; //Ventanas procesadas desde el arranque
@@ -1281,7 +1339,7 @@ void emg_Process(void){ //Procesa 256 muestras nuevas: FFT, RMS y fuerza
 		emg_pct = 100.0f; //Tope de 100 %
 	}
 
-	//Energia de la red (para el estado de la senal): bins 7 a 65 que son multiplo de 8 o vecinos
+	//Energia de la red (para el comando emg): bins 7 a 65 que son multiplo de 8 o vecinos
 	{
 		float mains_pow = 0.0f; //Suma de |X[k]|^2 de la red (24 bins)
 		float mid_pow = 0.0f; //Suma de |X[k]|^2 a mitad de camino entre armonicos (21 bins): el fondo
@@ -1537,14 +1595,11 @@ void adc_Restart(void){ //Arranca otra vez el ADC con DMA despues de un error
 void sig_Update(void){ //Decide si llega senal (solo para mostrar)
 	uint8_t cand; //Estado de esta ventana
 
-	if (((uint16_t) (emg_max - emg_min) < SIG_FLAT_PP) || (emg_dc_mv < (float) SIG_DC_MIN_MV) || (emg_dc_mv > (float) SIG_DC_MAX_MV)) { //Plana o descentrada?
-		cand = 1; //Plana o descentrada: no llega senal (circuito apagado, cable suelto)
+	if (((uint16_t) (emg_max - emg_min) < SIG_FLAT_PP) || (emg_dc_mv < (float) SIG_DC_MIN_MV) || (emg_dc_mv > (float) SIG_DC_MAX_MV) || (emg_rms_mv < sig_min_rms)) { //Plana, descentrada o casi nada en la banda?
+		cand = 1; //No llega senal (sin electrodos, circuito apagado o cable suelto)
 	}
 	else if ((emg_min <= SAT_LOW) || (emg_max >= SAT_HIGH)) { //Toco 0 o 3.3 V
 		cand = 2; //Saturada
-	}
-	else if ((mains_mv > (float) SIG_MAINS_MV) && (mains_ratio > (float) SIG_MAINS_RATIO)) { //Mucha red y sobresale del fondo
-		cand = 3; //Ruido de la red: electrodo suelto o seco
 	}
 	else {
 		cand = 0; //Llega senal normal
@@ -1571,8 +1626,6 @@ const char *sig_Text(void){ //[Puntero: devuelve la direccion de un texto]
 		return "SIN SENAL"; //No llega nada
 	case 2: //Saturada
 		return "SATURADA"; //Toca el tope del ADC
-	case 3: //Ruido de la red
-		return "RUIDO RED"; //Mucho 60 Hz
 	default:
 		return "CON SENAL"; //Todo bien
 	}
@@ -3442,6 +3495,7 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           "  cal set R M [REC]    escribe a mano: reposo R (0 %) y maximo M (100 %) en mV RMS\r\n"
 		           "  band LO HI           banda en Hz para la fuerza (por defecto 20 450)\r\n"
 		           "  notch on|off         saltar 60 Hz, sus armonicos y sus vecinos en la FFT\r\n"
+		           "  emg umbral N         SIN SENAL si el RMS de la banda baja de N mV (6 por defecto)\r\n"
 		           "  emg capture          guarda la siguiente ventana (512 muestras)\r\n"
 		           "  emg dump             manda la captura: muestra,cuentas,mV\r\n"
 		           "  fft dump             manda el espectro de la captura: Hz,uV RMS\r\n"
@@ -3461,6 +3515,8 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		           "  game level 1..5      nivel con el que empieza la sesion\r\n"
 		           " Joystick\r\n"
 		           "  joy                  lecturas de VRX y VRY, direccion y pulsaciones\r\n"
+		           "  joy arriba|abajo|izq|der   mueve la seleccion como la palanca\r\n"
+		           "  joy clic             como oprimir el boton del joystick\r\n"
 		           "  joy swap|invx|invy   cambia los ejes o los invierte (joystick girado)\r\n"
 		           " Tira LED\r\n"
 		           "  led on|off           enciende o apaga la tira\r\n"
@@ -3492,8 +3548,8 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 			         (unsigned long) (emg_rms_mv + 0.5f), (unsigned) (emg_pct + 0.5f), (unsigned long) (emg_mf_hz + 0.5f), //Valores del texto
 			         (unsigned long) (emg_dc_mv + 0.5f), emg_min, emg_max, ((int32_t) (sat_until - HAL_GetTick()) > 0) ? "   SATURA" : ""); //Arma el texto
 			uart_Print(msg); //Lo manda por la terminal (DMA)
-			snprintf(msg, sizeof msg, "     estado: %s   red %lu mV (%lux el fondo)   pico a pico %u cuentas\r\n", sig_Text(), //Arma el texto del estado de la senal
-			         (unsigned long) (mains_mv + 0.5f), (unsigned long) (mains_ratio + 0.5f), (unsigned) (emg_max - emg_min)); //Arma el texto
+			snprintf(msg, sizeof msg, "     estado: %s (umbral %lu mV)   red %lu mV (%lux el fondo)   pico a pico %u\r\n", sig_Text(), //Arma el texto del estado de la senal
+			         (unsigned long) (sig_min_rms + 0.5f), (unsigned long) (mains_mv + 0.5f), (unsigned long) (mains_ratio + 0.5f), (unsigned) (emg_max - emg_min)); //Arma el texto
 			uart_Print(msg); //Lo manda por la terminal (DMA)
 			snprintf(msg, sizeof msg, "     banda %lu-%lu Hz, notch %s, errores ADC %lu, mitades perdidas %lu\r\n", //Arma el texto de la banda y los errores
 			         (unsigned long) (band_lo_bin * BIN_HZ + 0.5f), (unsigned long) (band_hi_bin * BIN_HZ + 0.5f), notch_on ? "on" : "off", //Valores del texto
@@ -3513,8 +3569,15 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 				dump_mode = DUMP_RAW; //STATE_DUMP manda el resto por pedazos
 			}
 		}
+		else if (strcmp(arg, "umbral") == 0) { //emg umbral N: RMS por debajo del cual dice SIN SENAL
+			if ((sscanf(line, "%*s %*s %u", &v) == 1) && (v <= 100)) { //Un numero de 0 a 100 mV
+				sig_min_rms = (float) v; //Umbral nuevo (no se guarda en la flash: al reiniciar vuelve a 6)
+			}
+			snprintf(msg, sizeof msg, "emg umbral: SIN SENAL si el RMS de la banda es menor que %lu mV\r\n", (unsigned long) (sig_min_rms + 0.5f)); //Arma el texto
+			uart_Print(msg); //Lo manda por la terminal (DMA)
+		}
 		else {
-			uart_Print("uso: emg | emg capture | emg dump\r\n"); //Mensaje por la terminal
+			uart_Print("uso: emg | emg capture | emg dump | emg umbral N\r\n"); //Mensaje por la terminal
 		}
 	}
 	else if (strcmp(word, "fft") == 0) { //Espectro de la captura
@@ -3633,8 +3696,23 @@ void command_Execute(char *line){ //[Puntero: line es un puntero a texto: guarda
 		else if (strcmp(arg, "invy") == 0) { //joy invy
 			joy_inv_y = (uint8_t) !joy_inv_y; //Invierte el eje Y
 		}
+		else if ((strcmp(arg, "arriba") == 0) || (strcmp(arg, "up") == 0)) { //joy arriba: como mover la palanca hacia arriba
+			ui_Move(JOY_UP); //La misma funcion que usa el joystick
+		}
+		else if ((strcmp(arg, "abajo") == 0) || (strcmp(arg, "down") == 0)) { //joy abajo
+			ui_Move(JOY_DOWN); //La misma funcion que usa el joystick
+		}
+		else if ((strcmp(arg, "izq") == 0) || (strcmp(arg, "izquierda") == 0) || (strcmp(arg, "left") == 0)) { //joy izq
+			ui_Move(JOY_LEFT); //La misma funcion que usa el joystick
+		}
+		else if ((strcmp(arg, "der") == 0) || (strcmp(arg, "derecha") == 0) || (strcmp(arg, "right") == 0)) { //joy der
+			ui_Move(JOY_RIGHT); //La misma funcion que usa el joystick
+		}
+		else if ((strcmp(arg, "clic") == 0) || (strcmp(arg, "press") == 0)) { //joy clic: como oprimir el boton del joystick
+			ui_Press(); //La misma funcion que usa el boton (abre el menu u oprime el boton seleccionado)
+		}
 		else if (n == 2) { //Palabra que no existe
-			uart_Print("uso: joy | joy swap | joy invx | joy invy\r\n"); //Mensaje por la terminal
+			uart_Print("uso: joy | joy arriba|abajo|izq|der|clic | joy swap | joy invx | joy invy\r\n"); //Mensaje por la terminal
 		}
 		snprintf(msg, sizeof msg, "joy: VRX %u (%lu mV)  VRY %u (%lu mV)  dir %s  swap %u invx %u invy %u  pulsaciones %lu\r\n", //Arma el texto del joystick
 		         joy_x, (unsigned long) (joy_x * ADC_MV + 0.5f), joy_y, (unsigned long) (joy_y * ADC_MV + 0.5f), //Lecturas en cuentas y en mV
